@@ -15,10 +15,13 @@ Project = {
   },
 
   includedirs = {
-    "Prebuild/src"
+    "Prebuild/src",
+    "vendor/lua/src",
   },
 
   links = {
     "lua",
   },
 }
+
+External = "vendor/lua"

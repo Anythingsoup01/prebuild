@@ -1,30 +1,125 @@
 # Prebuild
 ## My own custom build generator, inspired by premake5
 
+Describe your project in `prebuild.lua`, and Prebuild generates the `CMakeLists.txt` files for it.
+
 ### To compile
-Clone / Download the repository<br/>
-Compile with your favorite tool<br/>
-#### LINUX
+You need CMake 3.20 or newer, and a C and C++20 compiler. Lua is included, so it doesn't need to be installed.
+
 ```
 git clone https://github.com/Anythingsoup01/prebuild /desired/path/to/repo
 cd /desired/path/to/repo
-mkdir build; cd build
-cmake -DCMAKE_BUILD_TYPE=Release ..
-cmake --build -j N
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j
 ```
+On Linux the program is then at `build/prebuild`.
+
 ### To use
-> Read documentation closely<br/>
-#### LINUX
 ```
-cp /path/to/binary /path/to/project/prebuild
+cp /path/to/repo/build/prebuild /path/to/project/prebuild
 cd /path/to/project
-./prebuild cmake path/to/root
-OR
 ./prebuild cmake
 ```
+To run it on another folder, add the path: `./prebuild cmake path/to/root`
+
+Prebuild exits with 0 on success and 1 on any error. Errors in a `prebuild.lua` are found before anything is written, so your existing `CMakeLists.txt` files are left alone.
+
+> `CMakeLists.txt` files next to a `prebuild.lua` are overwritten, so make your changes in `prebuild.lua`
 
 ### Supported systems
 cmake<br/>
 
 ### Syntax
-Locate the docs folder for examples<br/>
+A small project looks like this:
+```lua
+Workspace = {
+  name = "my-workspace",
+}
+
+Project = {
+  name = "my-app",
+  kind = "ConsoleApp",
+  language = "C++",
+  dialect = "20",
+
+  files = {
+    "src/**.cpp",
+  },
+}
+```
+The [docs](docs) folder has a larger example with every option. Anything that takes a list also accepts a single string.
+
+#### Workspace
+Required in the root file. A `Workspace` inside an external is ignored with a warning, so a project can work both alone and as an external.
+
+| Option | Description |
+|---|---|
+| `name` | Name of the workspace |
+| `cmakeversion` | Oldest CMake version allowed, in quotes. Defaults to `"3.20"` |
+| `defines` | Defines for every project |
+| `flags` | Compiler flags for every project |
+| `configurations` | Reserved for later, has no effect yet |
+
+#### Project
+A file can have any number of projects.
+
+| Option | Description |
+|---|---|
+| `name` | Name of the project, used by other projects to link to it |
+| `kind` | `ConsoleApp` (default), `StaticLib` or `SharedLib` |
+| `language` | `C++` (default) or `C` |
+| `dialect` | The C or C++ standard, such as `"20"` |
+| `pch` | Precompiled header |
+| `files` | Source files, can use wildcards |
+| `includedirs` | Include directories |
+| `links` | Projects or libraries to link |
+| `defines` | Defines, also passed on to projects that link this one |
+| `flags` | Compiler flags, one per entry |
+| `filters` | Values for one system or configuration, see below |
+
+#### External
+Adds another folder, relative to the current file. Repeat the line to add more.
+```lua
+External = "libs/one"
+External = "libs/two"
+```
+If the folder has no `prebuild.lua`, its own `CMakeLists.txt` is used as it is.
+
+#### Wildcards
+| Pattern | Matches |
+|---|---|
+| `src/*.cpp` | `.cpp` files directly in `src` |
+| `src/**.cpp` | `.cpp` files in `src` and every folder below it |
+| `src/test_*.cpp` | `.cpp` files in `src` starting with `test_` |
+
+Files are searched when you run Prebuild, so run it again after adding or removing files.
+
+#### Paths
+Paths are relative to the `prebuild.lua` they are in. In `files`, `includedirs` and `pch`, start a path with `${WORKSPACEDIR}` to make it relative to the root file instead.
+
+#### Filters
+```lua
+filters = {
+  {
+    type = "system",
+    param = "linux",
+    links = { "pthread" },
+  },
+  {
+    type = "configuration",
+    param = "Debug",
+    defines = { "APP_DEBUG" },
+  },
+}
+```
+| `type` | `param` |
+|---|---|
+| `system` | `linux`, `windows` or `macos` |
+| `configuration` | Any configuration, such as `Debug` or `Release` |
+
+Filters can have `files`, `includedirs`, `defines`, `links` and `flags`. These are added to the values of the project.
+
+CMake's Xcode generator doesn't support `files` in a `configuration` filter.
+
+### License
+Prebuild's license is in [LICENSE](LICENSE). Lua is included under the MIT license, found at the bottom of [lua.h](vendor/lua/src/lua.h).

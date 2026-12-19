@@ -1,53 +1,52 @@
-Project = 
-{
-    name = "external-folder",
-    language = "C++",    # C++ C
-    dialect = "17",      # Depending on the language dialect will set c/c++ standard
-    kind = "ConsoleApp", # ConsoleApp StaticLib SharedLib
+-- An external has no Workspace of its own, it uses the one from the root file.
+-- Paths are relative to this folder.
+Project = {
+  name = "example-lib",
+  kind = "StaticLib",
+  language = "C++",
+  dialect = "17",
 
-    includedirs =
+  files = {
+    "src/*.cpp",
+  },
+
+  includedirs = {
+    "include",
+    -- ${WORKSPACEDIR} is the folder of the root file
+    "${WORKSPACEDIR}/include",
+  },
+
+  defines = {
+    "EXAMPLE_LIB",
+  },
+
+  -- Only passed to the compiler for this project, one flag per entry
+  flags = {
+    "-Wextra",
+  },
+
+  -- Filters add to the values above, but only for one system or configuration.
+  -- They can have files, includedirs, defines, links and flags
+  filters = {
     {
-        "doc/example/include1",
-        "doc/example/include2",
-        "doc/example/include3",
-    },
+      type = "system",
+      param = "linux", -- linux, windows or macos
 
-    files =
+      files = { "src/linux/*.cpp" },
+      links = { "pthread" },
+    },
     {
-        "doc/example/file1.cpp",
-        "doc/example/file2.cpp",
-        "doc/example/file3.cpp",
-    },
+      type = "system",
+      param = "windows",
 
-    links =
+      files = { "src/windows/*.cpp" },
+    },
     {
-        "ExampleLib1",
-        "ExampleLib2",
-        "ExampleLib3"
+      type = "configuration",
+      param = "Debug", -- Debug, Release, RelWithDebInfo...
+
+      -- A single value doesn't need a list
+      defines = "EXAMPLE_DEBUG",
     },
-
-    defines = 
-    {
-        "ExampleDefinition1",
-        "ExampleDefinition2",
-        "ExampleDefinition3"
-    },
-
-    filters =
-    {
-        {
-            name = "system:windows", # system:linux, configuration:<CONFIGURATIONNAME>
-            defines = "EXAMPLE_WINDOWS"
-
-            includedirs = "DIRECTORIES/TO/INCLUDE"
-            files = "FILES/TO/INCLUDE"
-        },
-        {
-            name = "system:linux", # system:linux, configuration:<CONFIGURATIONNAME>
-            defines = "EXAMPLE_LINUX"
-
-            includedirs = "DIRECTORIES/TO/INCLUDE"
-            files = "FILES/TO/INCLUDE"
-        }
-    },
+  },
 }

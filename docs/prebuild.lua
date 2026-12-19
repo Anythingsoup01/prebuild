@@ -1,43 +1,47 @@
-Workspace = 
-{
-    name = "docs-example",
-    defines =
-    {
-        "ExampleDefinition1",
-        "ExampleDefinition2",
-        "ExampleDefinition3",
-    },
+-- The root file. It needs a Workspace, and is the one you run prebuild on.
+-- These are normal Lua files, so comments, variables and loops all work.
+Workspace = {
+  name = "docs-example",
+
+  -- Oldest CMake version allowed to build the project, defaults to "3.20".
+  -- The quotes are required, as a number 3.20 would turn into 3.2
+  cmakeversion = "3.20",
+
+  -- Added to every project
+  defines = {
+    "EXAMPLE_DEFINE",
+    "EXAMPLE_VALUE=1",
+  },
+  flags = {
+    "-Wall",
+  },
 }
 
-Project =
-{
-    name = "doc-inline-example1",
-    language = "C++",    // C++ C
-    dialect = "17",      // Depending on the language dialect will set c/c++ standard
-    kind = "ConsoleApp", // ConsoleApp StaticLib SharedLib
+Project = {
+  name = "example-app",
+  kind = "ConsoleApp", -- ConsoleApp, StaticLib or SharedLib
+  language = "C++",    -- C++ or C
+  dialect = "17",      -- The C or C++ standard, depending on the language
 
-    includedirs =
-    {
-        "doc/example/include1",
-        "doc/example/include2",
-        "doc/example/include3",
-    },
+  -- Precompiled header
+  pch = "src/pch.h",
 
-    files =
-    {
-        "doc/example/file1.cpp",
-        "doc/example/file2.cpp",
-        "doc/example/file3.cpp",
-        # or alternatively
-        "doc/*.cpp",
-    },
+  files = {
+    "src/main.cpp",      -- One file
+    "src/core/*.cpp",    -- Every .cpp directly in src/core
+    "src/tools/**.cpp",  -- Every .cpp in src/tools and all folders below it
+  },
 
-    links =
-    {
-        "ExampleLib1",
-        "ExampleLib2",
-        "ExampleLib3"
-    },
+  includedirs = {
+    "include",
+  },
+
+  -- Other projects, or libraries installed on the system
+  links = {
+    "example-lib",
+  },
 }
 
+-- Adds another folder, see external-folder/prebuild.lua.
+-- For more than one, repeat the line
 External = "external-folder"

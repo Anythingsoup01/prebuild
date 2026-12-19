@@ -26,4 +26,12 @@ Project = {
   includedirs = {
     "include",
   },
+
+  filters = {
+    {
+      type = "configuration",
+      param = "Debug",
+      defines = "TEST"
+    }
+  }
 }

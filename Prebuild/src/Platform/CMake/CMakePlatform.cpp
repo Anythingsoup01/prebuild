@@ -3,46 +3,43 @@
 #include "CMakePlatform.h"
 #include "Core/Utils.h"
 
-#include <array>
-
-#ifdef PB_DEBUG
-#define PB_PRINT(x) printf("FUNCTION - %s\n", x)
-#else
-#define PB_PRINT(x)
-#endif
+#include <stdexcept>
 
 namespace Prebuild {
-std::string execute_command(const char *command) {
-  std::array<char, 128> buffer;
-  std::string result;
-  // Use popen for POSIX and _popen for Windows
-#ifdef _WIN32
-  std::unique_ptr<FILE, decltype(&_pclose)> pipe(_popen(command, "r"), _pclose);
-#else
-  std::unique_ptr<FILE, decltype(&pclose)> pipe(popen(command, "r"), pclose);
-#endif
-  if (!pipe) {
-    throw std::runtime_error("popen() failed!");
+// Keeps a value with spaces (or other special characters) as one CMake argument
+static std::string Quote(const std::string &value) {
+  if (value.find_first_of(" \t()#") == NPOS)
+    return value;
+
+  std::string out = "\"";
+  for (char c : value) {
+    if (c == '"' || c == '\\')
+      out += '\\';
+    out += c;
   }
-  while (fgets(buffer.data(), buffer.size(), pipe.get()) != nullptr) {
-    result += buffer.data();
+  return out + "\"";
+}
+
+// Makes a value apply to one configuration only, or to all of them if config is empty.
+// CMake picks the configuration while building, so this also works for Visual
+// Studio and Xcode, where CMAKE_BUILD_TYPE isn't set
+static std::string ForConfig(std::string value, const std::string &config) {
+  if (config.empty())
+    return value;
+
+  // A plain '>' would end the expression early
+  if (value.find("$<") == NPOS) {
+    for (size_t i = value.find('>'); i != NPOS; i = value.find('>', i)) {
+      value.replace(i, 1, "$<ANGLE-R>");
+      i += strlen("$<ANGLE-R>");
+    }
   }
-  return result;
+  return "$<$<CONFIG:" + config + ">:" + value + ">";
 }
 
 CMakePlatform::CMakePlatform(const WorkspaceConfig &workspaceConfig,
                              const std::vector<ProjectFileConfig> &fileConfigs)
     : m_WorkspaceConfig(workspaceConfig), m_FileConfigs(fileConfigs) {
-  std::string tmp = execute_command("cmake --version");
-  const std::string prefix = "cmake version ";
-  // Output is empty when cmake isn't installed or isn't on the PATH
-  if (tmp.compare(0, prefix.length(), prefix) != 0) {
-    Utils::PrintError("Could not get the CMake version, is cmake installed and on your PATH?");
-    return;
-  }
-  size_t eol = tmp.find_first_of("\r\n");
-  m_Version = tmp.substr(prefix.length(), eol - prefix.length());
-
   Build();
 }
 // BUILDING CMAKELISTS
@@ -56,6 +53,8 @@ void CMakePlatform::Build() {
   // break it into each "chunk" so it can be appended correctly
   std::vector<std::string> rootFileBlocks = {};
 
+  // Path and contents of every file, only written once all of them are ready
+  std::vector<std::pair<std::filesystem::path, std::string>> outputs = {};
 
   // Looping over each File Config
   for (auto &cfg : m_FileConfigs) {
@@ -75,7 +74,7 @@ void CMakePlatform::Build() {
     }
 
     for (auto &ext : cfg.Externals) {
-      std::string block = "add_subdirectory(" + ext + ")\n";
+      std::string block = "add_subdirectory(" + Quote(ext) + ")\n";
 
       if (cfg.Directory.string() == m_WorkspaceConfig.WorkingDirectory.string()) {
         rootFileBlocks.push_back(block);
@@ -88,19 +87,11 @@ void CMakePlatform::Build() {
       continue;
     }
 
-    std::ofstream out(cfg.Directory / "CMakeLists.txt");
-    if (!out.is_open()) {
-      std::cerr << "failed to generate - "
-        << (cfg.Directory / "CMakeLists.txt").generic_string()
-        << "\n";
-      continue;
-    }
-    out << ss.rdbuf();
-    out.close();
+    outputs.push_back({cfg.Directory / "CMakeLists.txt", ss.str()});
   }
 
   std::stringstream ss;
-  ss << "cmake_minimum_required(VERSION " << m_Version << ")\n"
+  ss << "cmake_minimum_required(VERSION " << m_WorkspaceConfig.CMakeVersion << ")\n"
      << "set(CMAKE_EXPORT_COMPILE_COMMANDS ON)\n"
      << "project(" << m_WorkspaceConfig.Name << " LANGUAGES";
   if (containsC)
@@ -111,121 +102,133 @@ void CMakePlatform::Build() {
   if (!m_WorkspaceConfig.Defines.empty()) {
     ss << "set(GDEFINES\n";
     for (auto &def : m_WorkspaceConfig.Defines)
-      ss << "    " << def << std::endl;
+      ss << "    " << Quote(def) << std::endl;
     ss << ")\n\n";
   }
   if (!m_WorkspaceConfig.CompileFlags.empty()) {
     ss << "add_compile_options(\n";
     for (auto &flag : m_WorkspaceConfig.CompileFlags)
-      ss << "    " << flag << "\n";
+      ss << "    " << Quote(flag) << "\n";
     ss << ")\n\n";
-  }
-
-  std::ofstream out(m_WorkspaceConfig.WorkingDirectory / "CMakeLists.txt");
-  if (!out.is_open()) {
-    std::stringstream err;
-    Utils::PrintWarning("Could not generate root CMakeLists.txt");
-    return;
   }
 
   for (auto &block : rootFileBlocks) {
     ss << block << "\n";
   }
+  outputs.push_back({m_WorkspaceConfig.WorkingDirectory / "CMakeLists.txt", ss.str()});
 
-  out << ss.str();
-  out.close();
-}
-
-std::string CheckKeyword(const std::filesystem::path &rootPath) {
-  if (Platform::StrEqual(rootPath.string(), "${WORKSPACEDIR}"))
-    return "${CMAKE_SOURCE_DIR}";
-  return std::string();
-}
-
-std::string RecursiveSearchForExtension(const std::filesystem::path &workingDir, const std::filesystem::path &searchPath, const std::string &keyword, const std::string &extension) {
-  std::stringstream out;
-  try {
-    for (const auto &entry : std::filesystem::recursive_directory_iterator(searchPath)) {
-      if (entry.path().extension() == extension) {
-        std::filesystem::path relPath = std::filesystem::relative(entry.path(), workingDir);
-        // TODO: Handle multiple keywords when the time comes
-        if (!keyword.empty()) {
-          out << keyword << "/";
-        }
-        out << relPath.generic_string() << "\n";
-      }
-    }
-  } catch (std::filesystem::filesystem_error e) {
-    throw std::filesystem::filesystem_error(e.what(), e.path1(), e.path2(), e.code());
+  for (auto &[path, contents] : outputs) {
+    std::ofstream out(path);
+    out << contents;
+    out.close();
+    if (!out)
+      throw std::runtime_error("Could not write " + path.generic_string());
   }
-  return out.str();
 }
 
-std::string SearchForExtension(const std::filesystem::path &workingDir, const std::filesystem::path &searchPath, const std::string &keyword, const std::string &extension) {
-  std::stringstream out;
-  try {
-    for (const auto &entry : std::filesystem::directory_iterator(searchPath)) {
-      if (entry.path().extension() == extension) {
-        std::filesystem::path relPath = std::filesystem::relative(entry.path(), workingDir);
-        // TODO: Handle multiple keywords when the time comes
-        if (!keyword.empty()) {
-          out << keyword << "/";
-        }
-        out << relPath.generic_string() << "\n";
-      }
-    }
-  } catch (std::filesystem::filesystem_error e) {
-    throw std::filesystem::filesystem_error(e.what(), e.path1(), e.path2(), e.code());
+// PROJECT_SOURCE_DIR stays correct when another project includes this one,
+// CMAKE_SOURCE_DIR would be the folder of that other project
+static const char *WorkspaceKeyword = "${WORKSPACEDIR}";
+static const char *CMakeWorkspaceDir = "${PROJECT_SOURCE_DIR}";
+
+static bool UsesWorkspaceDir(const std::filesystem::path &path) {
+  return !path.empty() && *path.begin() == WorkspaceKeyword;
+}
+
+// Swaps a leading ${WORKSPACEDIR} for its CMake equivalent
+static std::filesystem::path ExpandKeyword(const std::filesystem::path &path) {
+  if (!UsesWorkspaceDir(path))
+    return path;
+  return CMakeWorkspaceDir / path.lexically_relative(WorkspaceKeyword);
+}
+
+// '*' matches within one folder, '**' matches across folders.
+// "**/" can also match no folder at all, so "src/**/*.cpp" includes "src/main.cpp"
+static bool MatchesWildcard(const char *pattern, const char *path) {
+  if (*pattern == '\0')
+    return *path == '\0';
+
+  if (*pattern != '*')
+    return *pattern == *path && MatchesWildcard(pattern + 1, path + 1);
+
+  const bool crossFolders = pattern[1] == '*';
+  const char *rest = pattern + (crossFolders ? 2 : 1);
+  if (crossFolders && *rest == '/' && MatchesWildcard(rest + 1, path))
+    return true;
+
+  // Try letting the wildcard consume 0, 1, 2... characters
+  for (;; path++) {
+    if (MatchesWildcard(rest, path))
+      return true;
+    if (*path == '\0' || (*path == '/' && !crossFolders))
+      return false;
   }
-  return out.str();
-
 }
 
-std::string CMakePlatform::BuildProjectFiles(const std::string &projName, const std::vector<std::filesystem::path>& files, const std::filesystem::path &relPath) {
+// Returns the files matching a wildcard, sorted and written the way CMake needs them
+static std::vector<std::string> FindFiles(const std::filesystem::path &file, const std::filesystem::path &projectDir, const std::filesystem::path &workspaceDir) {
+  const bool usesWorkspace = UsesWorkspaceDir(file);
+  const std::filesystem::path pattern = usesWorkspace ? file.lexically_relative(WorkspaceKeyword) : file;
+
+  // Split "src/core/**/*.cpp" into the folder "src/core" and the wildcard "**/*.cpp"
+  std::filesystem::path folder;
+  std::string wildcard;
+  for (auto &part : pattern) {
+    if (wildcard.empty() && part.string().find('*') == NPOS) {
+      folder /= part;
+    } else {
+      if (!wildcard.empty())
+        wildcard += "/";
+      wildcard += part.string();
+    }
+  }
+
+  // Where to look on disk, and what to write in front of each result
+  std::filesystem::path searchPath = usesWorkspace ? workspaceDir : projectDir;
+  if (!folder.empty())
+    searchPath /= folder;
+  const std::filesystem::path prefix = usesWorkspace ? CMakeWorkspaceDir / folder : folder;
+
+  // Without "**" there is no need to look deeper than the wildcard itself goes
+  const bool recursive = wildcard.find("**") != NPOS;
+  const int maxDepth = std::count(wildcard.begin(), wildcard.end(), '/');
+
+  std::vector<std::string> out;
+  std::filesystem::recursive_directory_iterator it(searchPath), end;
+  for (; it != end; ++it) {
+    if (!recursive && it.depth() >= maxDepth)
+      it.disable_recursion_pending();
+    if (!it->is_regular_file())
+      continue;
+
+    const std::filesystem::path found = it->path().lexically_relative(searchPath);
+    if (MatchesWildcard(wildcard.c_str(), found.generic_string().c_str()))
+      out.push_back((prefix / found).generic_string());
+  }
+
+  // The order on disk isn't guaranteed
+  std::sort(out.begin(), out.end());
+  return out;
+}
+
+std::string CMakePlatform::BuildProjectFiles(const std::string &projName, const std::vector<std::filesystem::path>& files, const std::filesystem::path &relPath, const std::string &config) {
   std::stringstream out;
 
   out << "target_sources(" << projName << " PRIVATE\n";
   for (auto &file : files) {
-    std::string keyword = CheckKeyword(*file.begin());
-    std::filesystem::path parsedPath = file;
-    if (!keyword.empty()) {
-      bool first = true;
-      for (auto &part : file) {
-        if (first) {
-          first = false;
-          parsedPath = keyword;
-          continue;
-        }
-        parsedPath /= part;
-      }
-    }
-
-    bool recursiveSearch = false;
-    if (Platform::StrEqual(parsedPath.filename().string(), "**")) {
-      recursiveSearch = true;
-    } else if (!StrEqual(parsedPath.filename().string(), "*")) {
-      out << parsedPath << "\n";
+    if (file.string().find('*') == NPOS) {
+      out << Quote(ForConfig(ExpandKeyword(file).generic_string(), config)) << "\n";
       continue;
     }
 
-    std::filesystem::path searchPath;
-    // TODO: Handle mutiple preprocessor keywords
-    if (Platform::StrEqual(keyword, "${WORKSPACEDIR}")) {
-      searchPath = m_WorkspaceConfig.WorkingDirectory / file.parent_path();
-    } else {
-      searchPath = relPath / file.parent_path();
-    }
-
     try {
-      if (recursiveSearch) out << RecursiveSearchForExtension(relPath, searchPath, keyword, file.extension());
-      else out << SearchForExtension(relPath, searchPath, keyword, file.extension());
-    } catch (std::filesystem::filesystem_error e) {
-      std::cerr << "Failed to find directory:\n"
-                << "What: " << e.what() << "\n"
-                << "Path 1: " << e.path1() << "\n"
-                << "Path 2: " << e.path2() << "\n"
-                << "Error Code: " << e.code();
-
+      std::vector<std::string> found = FindFiles(file, relPath, m_WorkspaceConfig.WorkingDirectory);
+      if (found.empty())
+        Utils::PrintWarning(projName + ": No files match \"" + file.generic_string() + "\"");
+      for (auto &path : found)
+        out << Quote(ForConfig(path, config)) << "\n";
+    } catch (const std::filesystem::filesystem_error &e) {
+      throw std::runtime_error(projName + ": Could not search \"" + file.generic_string() + "\": " + e.what());
     }
   }
 
@@ -271,24 +274,15 @@ std::string CMakePlatform::BuildProjectLanguage(const std::string &projName, con
   return out.str();
 }
 
-std::string CMakePlatform::BuildProjectIncludeDirs(const std::string &projName, const std::vector<std::filesystem::path> &projIncludeDirs) {
+std::string CMakePlatform::BuildProjectIncludeDirs(const std::string &projName, const std::vector<std::filesystem::path> &projIncludeDirs, const std::string &config) {
   std::stringstream out;
   out << "target_include_directories(" << projName << " PRIVATE\n";
   for (auto &dir : projIncludeDirs) {
-    std::string keyword = CheckKeyword(*dir.begin());
-    std::filesystem::path parsedPath = dir;
-    if (!keyword.empty()) {
-      bool first = true;
-      for (auto &path : dir) {
-        if (first) {
-          first = false;
-          parsedPath = keyword;
-          continue;
-        }
-        parsedPath /= path;
-      }
-    }
-    out << parsedPath.generic_string() << "\n";
+    std::filesystem::path path = ExpandKeyword(dir);
+    // CMake only resolves relative folders outside of $<CONFIG:...>
+    if (!config.empty() && path.is_relative() && !UsesWorkspaceDir(dir))
+      path = "${CMAKE_CURRENT_SOURCE_DIR}" / path;
+    out << Quote(ForConfig(path.generic_string(), config)) << "\n";
   }
 
   out << ")\n";
@@ -296,32 +290,32 @@ std::string CMakePlatform::BuildProjectIncludeDirs(const std::string &projName, 
   return out.str();
 }
 
-std::string CMakePlatform::BuildProjectLinks(const std::string &projName, const std::vector<std::string> projLinks) {
+std::string CMakePlatform::BuildProjectLinks(const std::string &projName, const std::vector<std::string> projLinks, const std::string &config) {
   std::stringstream out;
   out << "target_link_libraries(" << projName << "\n";
 
   for (auto &src : projLinks) {
-    out << src << "\n";
+    out << Quote(ForConfig(src, config)) << "\n";
   }
 
   out << ")\n";
   return out.str();
 }
 
-std::string CMakePlatform::BuildProjectFlags(const std::string &projName, const std::vector<std::string> projFlags) {
+std::string CMakePlatform::BuildProjectFlags(const std::string &projName, const std::vector<std::string> projFlags, const std::string &config) {
   std::stringstream out;
   out << "target_compile_options(" << projName << " PRIVATE\n";
   for (auto &flag : projFlags)
-    out << flag << "\n";
+    out << Quote(ForConfig(flag, config)) << "\n";
   out << ")\n";
   return out.str();
 }
 
-std::string CMakePlatform::BuildProjectDefines(const std::string &projName, const std::vector<std::string> projDefines) {
+std::string CMakePlatform::BuildProjectDefines(const std::string &projName, const std::vector<std::string> projDefines, const std::string &config) {
   std::stringstream out;
   out << "target_compile_definitions(" << projName << " PUBLIC\n";
   for (auto &define : projDefines)
-    out << define << "\n";
+    out << Quote(ForConfig(define, config)) << "\n";
   out << ")\n";
   return out.str();
 }
@@ -337,8 +331,8 @@ std::string CMakePlatform::BuildProject(ProjectConfig &proj, const std::filesyst
   }
  
   if (!proj.PrecompiledHeader.empty()) {
-    out << "target_precompile_headers(" << proj.Name << " PUBLIC "
-       << proj.PrecompiledHeader << ")\n\n";
+    out << "target_precompile_headers(" << proj.Name << " PRIVATE "
+       << Quote(ExpandKeyword(proj.PrecompiledHeader).generic_string()) << ")\n\n";
   }
 
   if (!proj.IncludedDirectories.empty()) {
@@ -376,46 +370,45 @@ std::string CMakePlatform::StartFilterSystem(const FilterConfig &cfg) {
     platform = "UNIX AND NOT APPLE";
   if (StrEqual(cfg.Param, "windows"))
     platform = "WIN32";
+  if (StrEqual(cfg.Param, "macos"))
+    platform = "APPLE";
 
   out << "if (" << platform << ")\n";
   return out.str();
 }
 
-std::string CMakePlatform::StartFilterConfiguration(const FilterConfig &cfg) {
-  return "if(CMAKE_BUILD_TYPE STREQUAL " + cfg.Param + ")\n";
-}
-
 std::string CMakePlatform::BuildFilter(const FilterConfig &cfg) {
   std::stringstream out;
 
-  bool isSystem = StrEqual(cfg.Type, "system");
-  bool isConfig = isSystem ? false : StrEqual(cfg.Type, "configuration");
+  // System filters wrap everything in an if(), configuration filters mark each value
+  const bool isSystem = StrEqual(cfg.Type, "system");
+  const std::string config = isSystem ? "" : cfg.Param;
 
-  if (!isSystem && !isConfig) return std::string();
-
-  if (isSystem) {
+  if (isSystem)
     out << StartFilterSystem(cfg) << "\n";
-  } else {
-    out << StartFilterConfiguration(cfg) << "\n";
-  }
 
   if (!cfg.Files.empty()) {
-    out << BuildProjectFiles(cfg.ParentProject->Name, cfg.Files, cfg.ParentProject->WorkingDirectory) << "\n";
+    out << BuildProjectFiles(cfg.ParentProject->Name, cfg.Files, cfg.ParentProject->WorkingDirectory, config) << "\n";
+  }
+
+  if (!cfg.IncludedDirectories.empty()) {
+    out << BuildProjectIncludeDirs(cfg.ParentProject->Name, cfg.IncludedDirectories, config) << "\n";
   }
 
   if (!cfg.Defines.empty()) {
-    out << BuildProjectDefines(cfg.ParentProject->Name, cfg.Defines) << "\n";
+    out << BuildProjectDefines(cfg.ParentProject->Name, cfg.Defines, config) << "\n";
   }
 
   if (!cfg.Links.empty()) {
-    out << BuildProjectLinks(cfg.ParentProject->Name, cfg.Links) << "\n";
+    out << BuildProjectLinks(cfg.ParentProject->Name, cfg.Links, config) << "\n";
   }
 
   if (!cfg.CompileFlags.empty()) {
-    out << BuildProjectFlags(cfg.ParentProject->Name, cfg.CompileFlags) << "\n";
+    out << BuildProjectFlags(cfg.ParentProject->Name, cfg.CompileFlags, config) << "\n";
   }
 
-  out << "endif()\n";
+  if (isSystem)
+    out << "endif()\n";
 
   return out.str();
 }

@@ -10,6 +10,7 @@ Project = {
 
   includedirs = {
     "include",
+    "${WORKSPACEDIR}/include"
   },
 
   defines = {

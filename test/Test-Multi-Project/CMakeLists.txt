@@ -24,5 +24,9 @@ include
 )
 
 target_compile_definitions(Test-Multi-2 PUBLIC ${GDEFINES})
+target_compile_definitions(Test-Multi-2 PUBLIC
+$<$<CONFIG:Debug>:TEST>
+)
+
 
 

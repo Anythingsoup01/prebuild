@@ -1,96 +1,57 @@
-#include "Platform.h"
-#include "Platform/CMake/CMakePlatform.h"
 #include "pbpch.h"
 
+#include "Platform.h"
+#include "Platform/CMake/CMakePlatform.h"
+
 #include <set>
+#include <stdexcept>
 #include <string.h>
 
-void stackdump(lua_State *L) {
-  int i;
-  int top = lua_gettop(L);
-  std::cout << "--- Stack Dump (Top: " << top << ") ---" << std::endl;
-  for (i = 1; i <= top; i++) {
-    int t = lua_type(L, i);
-    std::cout << i << ": ";
-    switch (t) {
-    case LUA_TSTRING:
-      std::cout << "string: '" << lua_tostring(L, i) << "'";
-      break;
-    case LUA_TBOOLEAN:
-      std::cout << "boolean: " << (lua_toboolean(L, i) ? "true" : "false");
-      break;
-    case LUA_TNUMBER:
-      std::cout << "number: " << lua_tonumber(L, i);
-      break;
-    case LUA_TTABLE:
-      std::cout << "table: (addr:" << lua_topointer(L, i) << ")";
-      break;
-    case LUA_TNIL:
-      std::cout << "nil";
-      break;
-    default:
-      std::cout << lua_typename(L, t);
-      break;
-    }
-    std::cout << std::endl;
-  }
-  std::cout << "--- End Stack Dump ---" << std::endl;
-}
-
 namespace Prebuild {
-static const char *PathKeywords[1] = {
-    "${WORKSPACEDIR}",
-};
-
-struct Optional {
-  int Value = 0;
-  bool HasChanged = false;
-
-  Optional operator++(int) {
-    ++Value;
-    HasChanged = true;
-    return *this;
-  }
-
-  Optional operator--(int) {
-    --Value;
-    HasChanged = true;
-    return *this;
-  }
-
-  operator bool() { return HasChanged; }
-};
-
 bool Platform::StrEqual(const std::string &in, const std::string &check) {
-  if (strncmp(in.c_str(), check.c_str(), check.length()) == 0)
-    return true;
-  return false;
+  return in == check;
 }
 
+// The readers below throw on bad input. They expect the value on top of the stack
 std::string GetStringVariable(lua_State *L, const std::string &variableName) {
+  // Numbers count as strings here, so dialect = 20 works
   if (!lua_isstring(L, -1)) {
-    return std::string();
+    throw std::runtime_error("\"" + variableName + "\" must be a string, got " + luaL_typename(L, -1));
   }
   return lua_tostring(L, -1);
 }
 
 std::vector<std::string> GetTableVariables(lua_State *L,
-                                           const std::string variableName) {
-  std::vector<std::string> out;
-  if (!lua_istable(L, -1) && lua_isstring(L, -1)) {
-    out.push_back(GetStringVariable(L, variableName));
-  } else {
-    lua_pushnil(L);
-    int index = lua_gettop(L) - 1;
+                                           const std::string &variableName) {
+  // A single string is the same as a list with one entry
+  if (lua_isstring(L, -1))
+    return {lua_tostring(L, -1)};
 
-    while (lua_next(L, index) != 0) {
-      if (lua_isstring(L, -1)) {
-        out.push_back(lua_tostring(L, -1));
-      }
-      lua_pop(L, 1);
+  if (!lua_istable(L, -1)) {
+    throw std::runtime_error("\"" + variableName + "\" must be a string or a list of strings, got " + luaL_typename(L, -1));
+  }
+
+  std::vector<std::string> out;
+  lua_pushnil(L);
+  int index = lua_gettop(L) - 1;
+
+  while (lua_next(L, index) != 0) {
+    if (!lua_isstring(L, -1)) {
+      throw std::runtime_error("\"" + variableName + "\" can only contain strings, found " + luaL_typename(L, -1));
     }
+    out.push_back(lua_tostring(L, -1));
+    lua_pop(L, 1);
   }
   return out;
+}
+
+// Reads the key during lua_next. Only strings are allowed, since lua_tostring
+// would convert a number in place and break lua_next
+static std::string GetKey(lua_State *L) {
+  if (lua_type(L, -2) != LUA_TSTRING) {
+    throw std::runtime_error("every value needs a name, like name = \"value\"");
+  }
+  return lua_tostring(L, -2);
 }
 
 // Called by Lua whenever a prebuild.lua assigns a global that isn't stored yet.
@@ -124,8 +85,7 @@ Platform::Platform(const Utils::System &system,
   std::unique_ptr<lua_State, decltype(&lua_close)> luaState(luaL_newstate(), lua_close);
   lua_State *state = luaState.get();
   if (!state) {
-    Utils::PrintError("Failed to create lua state");
-    return;
+    throw std::runtime_error("Failed to create lua state");
   }
 
   // Open all required (standard) libraries
@@ -138,7 +98,8 @@ Platform::Platform(const Utils::System &system,
   std::vector<std::filesystem::path> directories = {m_SearchDirectory};
   std::set<std::filesystem::path> visited = {std::filesystem::weakly_canonical(m_SearchDirectory)};
 
-  // Nothing is written until every file has loaded, so any error can just return
+  // Nothing is written until every file has loaded, so an error (exception) leaves
+  // the existing CMakeLists.txt files alone
   for (size_t i = 0; i < directories.size(); i++) {
     // Copied, since adding to directories can move its contents
     const std::filesystem::path directory = directories[i];
@@ -148,16 +109,14 @@ Platform::Platform(const Utils::System &system,
 
     if (!std::filesystem::exists(filePath)) {
       if (isRoot) {
-        Utils::PrintError("Could not find " + fileName);
-        return;
+        throw std::runtime_error("Could not find " + fileName);
       }
       std::cout << "No prebuild.lua in " << directory.generic_string()
                 << ": Assuming it's a Non-Prebuild project!" << std::endl;
       continue;
     }
 
-    if (!LoadFile(state, filePath))
-      return;
+    LoadFile(state, filePath);
 
     ProjectFileConfig fileConfig = {};
     fileConfig.Directory = directory;
@@ -175,8 +134,7 @@ Platform::Platform(const Utils::System &system,
 
       if (keyword == "External") {
         if (!lua_isstring(state, -1)) {
-          Utils::PrintError(fileName + ": External must be a string!");
-          return;
+          throw std::runtime_error(fileName + ": External must be a string!");
         }
         const std::string external = lua_tostring(state, -1);
         const std::filesystem::path externalPath = directory / external;
@@ -187,12 +145,22 @@ Platform::Platform(const Utils::System &system,
           Utils::PrintWarning(fileName + ": External \"" + external + "\" is already included, skipping");
         }
       } else if (!lua_istable(state, -1)) {
-        Utils::PrintError(fileName + ": " + keyword + " must be a table!");
-        return;
+        throw std::runtime_error(fileName + ": " + keyword + " must be a table!");
       } else if (keyword == "Project") {
-        fileConfig.Projects.push_back(GetProjectVariables(state));
+        try {
+          ProjectConfig project = GetProjectVariables(state);
+          project.WorkingDirectory = directory;
+          fileConfig.Projects.push_back(project);
+        } catch (const std::runtime_error &e) {
+          // Say which file and project it was
+          throw std::runtime_error(fileName + ": Project " + std::to_string(fileConfig.Projects.size() + 1) + ": " + e.what());
+        }
       } else if (isRoot && !workspace_initialized) {
-        m_WorkspaceConfig = GetWorkspaceVariables(state);
+        try {
+          m_WorkspaceConfig = GetWorkspaceVariables(state);
+        } catch (const std::runtime_error &e) {
+          throw std::runtime_error(fileName + ": Workspace: " + e.what());
+        }
         m_WorkspaceConfig.WorkingDirectory = m_SearchDirectory;
         workspace_initialized = true;
       } else {
@@ -206,8 +174,7 @@ Platform::Platform(const Utils::System &system,
 
     // Without a workspace there is no root directory to generate into
     if (!workspace_initialized) {
-      Utils::PrintError("No Workspace found in " + fileName);
-      return;
+      throw std::runtime_error("No Workspace found in " + fileName);
     }
 
     fileConfigs.push_back(fileConfig);
@@ -216,9 +183,7 @@ Platform::Platform(const Utils::System &system,
   auto platform = Create(m_WorkspaceConfig, fileConfigs);
 }
 
-bool Platform::LoadFile(lua_State *L, const std::filesystem::path &filePath) {
-  const int top = lua_gettop(L);
-
+void Platform::LoadFile(lua_State *L, const std::filesystem::path &filePath) {
   lua_newtable(L);
   const int declarations = lua_gettop(L);
 
@@ -243,11 +208,8 @@ bool Platform::LoadFile(lua_State *L, const std::filesystem::path &filePath) {
 
   if (!ok) {
     const char *error = lua_tostring(L, -1);
-    Utils::PrintError(error ? error : "Unknown lua error");
-    lua_settop(L, top);
-    return false;
+    throw std::runtime_error(error ? error : "Unknown lua error");
   }
-  return true;
 }
 
 // Expects the Workspace table on top of the stack, and leaves it there
@@ -257,11 +219,14 @@ Platform::WorkspaceConfig Platform::GetWorkspaceVariables(lua_State *L) {
   int tableIndex = lua_gettop(L) - 1;
 
   while (lua_next(L, tableIndex) != 0) {
-    std::string key = lua_tostring(L, -2);
+    std::string key = GetKey(L);
     if (StrEqual(key, "name")) {
       cfg.Name = GetStringVariable(L, "name");
-    } else if (StrEqual(key, "architecture")) {
-      cfg.Architecture = StringToArchitectureType(GetStringVariable(L, "architecture"));
+    } else if (StrEqual(key, "cmakeversion")) {
+      // As a number, 3.20 would turn into 3.2
+      if (lua_type(L, -1) != LUA_TSTRING)
+        throw std::runtime_error("\"cmakeversion\" must be in quotes, like \"3.20\"");
+      cfg.CMakeVersion = lua_tostring(L, -1);
     } else if (StrEqual(key, "configurations")) {
       cfg.Configurations = GetTableVariables(L, "configurations");
     } else if (StrEqual(key, "defines")) {
@@ -285,7 +250,7 @@ Platform::ProjectConfig Platform::GetProjectVariables(lua_State *L) {
   int tableIndex = lua_gettop(L) - 1;
 
   while (lua_next(L, tableIndex) != 0) {
-    std::string key = lua_tostring(L, -2);
+    std::string key = GetKey(L);
     if (StrEqual(key, "name")) {
       cfg.Name = GetStringVariable(L, "name");
     } else if (StrEqual(key, "language")) {
@@ -315,15 +280,15 @@ Platform::ProjectConfig Platform::GetProjectVariables(lua_State *L) {
     }
 
     else if (StrEqual(key, "filters")) {
-      if (lua_istable(L, -1)) {
-        lua_pushnil(L);
-        int configIndex = lua_gettop(L) - 1;
+      if (!lua_istable(L, -1)) {
+        throw std::runtime_error(std::string("\"filters\" must be a list of tables, got ") + luaL_typename(L, -1));
+      }
+      lua_pushnil(L);
+      int configIndex = lua_gettop(L) - 1;
 
-        while (lua_next(L, configIndex) != 0) {
-          FilterConfig filter = ProcessFilter(L);
-          cfg.Filters.push_back(filter);
-          lua_pop(L, 1);
-        }
+      while (lua_next(L, configIndex) != 0) {
+        cfg.Filters.push_back(ProcessFilter(L));
+        lua_pop(L, 1);
       }
     }
 
@@ -334,44 +299,50 @@ Platform::ProjectConfig Platform::GetProjectVariables(lua_State *L) {
 }
 
 Platform::FilterConfig Platform::ProcessFilter(lua_State *L) {
+  if (!lua_istable(L, -1)) {
+    throw std::runtime_error(std::string("each filter must be a table, got ") + luaL_typename(L, -1));
+  }
+
   FilterConfig cfg;
-  if (lua_istable(L, -1)) {
-    lua_pushnil(L);
-    int configIndex = lua_gettop(L) - 1;
+  lua_pushnil(L);
+  int configIndex = lua_gettop(L) - 1;
 
-    while (lua_next(L, configIndex) != 0) {
-      std::string key = lua_tostring(L, -2);
+  while (lua_next(L, configIndex) != 0) {
+    std::string key = GetKey(L);
 
-      if (StrEqual(key, "type")) {
-        cfg.Type = GetStringVariable(L, "type");
-      } else if (StrEqual(key, "param")) {
-        cfg.Param = GetStringVariable(L, "param");
-      } else if (StrEqual(key, "files")) {
-        std::vector<std::string> tmp = GetTableVariables(L, "files");
-        for (auto &file : tmp)
-          cfg.Files.push_back(file);
-      } else if (StrEqual(key, "defines")) {
-        cfg.Defines = GetTableVariables(L, "defines");
-      } else if (StrEqual(key, "flags")) {
-        cfg.CompileFlags = GetTableVariables(L, "flags");
-      } else if (StrEqual(key, "links")) {
-        cfg.Links = GetTableVariables(L, "links");
-      }
-
-      lua_pop(L, 1);
+    if (StrEqual(key, "type")) {
+      cfg.Type = GetStringVariable(L, "type");
+    } else if (StrEqual(key, "param")) {
+      cfg.Param = GetStringVariable(L, "param");
+    } else if (StrEqual(key, "files")) {
+      std::vector<std::string> tmp = GetTableVariables(L, "files");
+      for (auto &file : tmp)
+        cfg.Files.push_back(file);
+    } else if (StrEqual(key, "includedirs")) {
+      std::vector<std::string> tmp = GetTableVariables(L, "includedirs");
+      for (auto &dir : tmp)
+        cfg.IncludedDirectories.push_back(dir);
+    } else if (StrEqual(key, "defines")) {
+      cfg.Defines = GetTableVariables(L, "defines");
+    } else if (StrEqual(key, "flags")) {
+      cfg.CompileFlags = GetTableVariables(L, "flags");
+    } else if (StrEqual(key, "links")) {
+      cfg.Links = GetTableVariables(L, "links");
     }
+
+    lua_pop(L, 1);
+  }
+
+  if (cfg.Type == "system") {
+    if (cfg.Param != "linux" && cfg.Param != "windows" && cfg.Param != "macos")
+      throw std::runtime_error("unknown system filter \"" + cfg.Param + "\", expected linux, windows or macos");
+  } else if (cfg.Type == "configuration") {
+    if (cfg.Param.empty())
+      throw std::runtime_error("a configuration filter needs a param, like param = \"Debug\"");
+  } else {
+    throw std::runtime_error("unknown filter type \"" + cfg.Type + "\", expected system or configuration");
   }
   return cfg;
-}
-
-Platform::ArchitectureType
-Platform::StringToArchitectureType(const std::string &archStr) {
-  if (StrEqual(archStr, "x86"))
-    return ArchitectureType::X86;
-  if (StrEqual(archStr, "x64"))
-    return ArchitectureType::X64;
-
-  return ArchitectureType::X64;
 }
 
 Platform::LanguageType

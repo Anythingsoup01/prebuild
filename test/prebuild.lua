@@ -1,6 +1,5 @@
 Workspace = {
   name = "Test-Wks",
-  architecture = "x64",
   defines = {
     "Test-Wks-Define",
     "Test123",

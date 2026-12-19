@@ -20,7 +20,4 @@ namespace Utils
     void PrintWarning(const char* msg);
     void PrintWarning(const std::string& msg);
     void PrintWarning(const std::stringstream& msg);
-
-    std::string GetStringFromFile(const std::string filePath);
-    int GetCharacterCount(const std::string& line, const char character);
 }

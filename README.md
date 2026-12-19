@@ -3,12 +3,24 @@
 
 Describe your project in `prebuild.lua`, and Prebuild generates the `CMakeLists.txt` files for it.
 
-### To compile
+### To install
 You need CMake 3.20 or newer, and a C and C++20 compiler. Lua is included, so it doesn't need to be installed.
 
 ```
 git clone https://github.com/Anythingsoup01/prebuild /desired/path/to/repo
 cd /desired/path/to/repo
+./install.sh
+```
+This builds Prebuild and installs it to `~/.local/bin`, which needs to be on your `PATH`. To install it somewhere else, use `PREFIX=/usr/local ./install.sh`
+
+To update, run this in the same folder:
+```
+./install.sh --update
+```
+Without `--update` the script installs the code as it is, including your own changes.
+
+#### Without the script
+```
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ```
@@ -16,11 +28,10 @@ On Linux the program is then at `build/prebuild`.
 
 ### To use
 ```
-cp /path/to/repo/build/prebuild /path/to/project/prebuild
 cd /path/to/project
-./prebuild cmake
+prebuild cmake
 ```
-To run it on another folder, add the path: `./prebuild cmake path/to/root`
+To run it on another folder, add the path: `prebuild cmake path/to/root`
 
 Prebuild exits with 0 on success and 1 on any error. Errors in a `prebuild.lua` are found before anything is written, so your existing `CMakeLists.txt` files are left alone.
 

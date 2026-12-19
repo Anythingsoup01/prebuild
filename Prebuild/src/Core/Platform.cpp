@@ -2,6 +2,7 @@
 #include "Platform/CMake/CMakePlatform.h"
 #include "pbpch.h"
 
+#include <set>
 #include <string.h>
 
 void stackdump(lua_State *L) {
@@ -92,168 +93,166 @@ std::vector<std::string> GetTableVariables(lua_State *L,
   return out;
 }
 
+// Called by Lua whenever a prebuild.lua assigns a global that isn't stored yet.
+// Keywords are recorded in order (and never stored, so assigning the same one
+// again ends up here too), anything else becomes a normal variable.
+// Lua errors can skip C++ destructors, so no C++ objects in here.
+static int RecordDeclaration(lua_State *L) {
+  // Arguments: 1 = environment, 2 = name, 3 = value
+  const char *name = lua_type(L, 2) == LUA_TSTRING ? lua_tostring(L, 2) : "";
+  if (strcmp(name, "Workspace") != 0 && strcmp(name, "Project") != 0 &&
+      strcmp(name, "External") != 0) {
+    lua_rawset(L, 1);
+    return 0;
+  }
+
+  // declarations[#declarations + 1] = { name, value }
+  int declarations = lua_upvalueindex(1);
+  lua_createtable(L, 2, 0);
+  lua_pushvalue(L, 2);
+  lua_rawseti(L, -2, 1);
+  lua_pushvalue(L, 3);
+  lua_rawseti(L, -2, 2);
+  lua_rawseti(L, declarations, lua_rawlen(L, declarations) + 1);
+  return 0;
+}
+
 Platform::Platform(const Utils::System &system,
                    const std::filesystem::path &searchDirectory)
     : m_System(system), m_SearchDirectory(searchDirectory) {
-  // Create Lua State for liblua
-  lua_State *state = luaL_newstate();
+  // Create Lua State for liblua, closed automatically on every return
+  std::unique_ptr<lua_State, decltype(&lua_close)> luaState(luaL_newstate(), lua_close);
+  lua_State *state = luaState.get();
   if (!state) {
-    std::cerr << "Failed to create lua state/\n";
+    Utils::PrintError("Failed to create lua state");
     return;
   }
 
   // Open all required (standard) libraries
   luaL_openlibs(state);
 
-  // Prebuild file in the current directory
-  std::filesystem::path filePath = m_SearchDirectory / "prebuild.lua";
-
-  // Parsing each block, primarily each table
-  std::vector<std::string> luaBlocks = ParseLuaBlocks(filePath);
-  if (luaBlocks.empty())
-    return;
-
-  // Setting up the file config "tree"
   std::vector<ProjectFileConfig> fileConfigs = {};
-
-  // Creating the root node
-  ProjectFileConfig rootFile = {};
   bool workspace_initialized = false;
-  for (auto& block : luaBlocks) {
-    if (luaL_dostring(state, block.c_str()) != LUA_OK) {
-    std::cerr << "Failed to execute lua script: " << lua_tostring(state, -1)
-              << std::endl;
+
+  // The root directory comes first, Externals are added to the end as we find them
+  std::vector<std::filesystem::path> directories = {m_SearchDirectory};
+  std::set<std::filesystem::path> visited = {std::filesystem::weakly_canonical(m_SearchDirectory)};
+
+  // Nothing is written until every file has loaded, so any error can just return
+  for (size_t i = 0; i < directories.size(); i++) {
+    // Copied, since adding to directories can move its contents
+    const std::filesystem::path directory = directories[i];
+    const std::filesystem::path filePath = directory / "prebuild.lua";
+    const std::string fileName = filePath.generic_string();
+    const bool isRoot = i == 0;
+
+    if (!std::filesystem::exists(filePath)) {
+      if (isRoot) {
+        Utils::PrintError("Could not find " + fileName);
+        return;
+      }
+      std::cout << "No prebuild.lua in " << directory.generic_string()
+                << ": Assuming it's a Non-Prebuild project!" << std::endl;
       continue;
     }
 
-    if (StrEqual(block, "Workspace") && !workspace_initialized) {
-      m_WorkspaceConfig = GetWorkspaceVariables(state);
-      m_WorkspaceConfig.WorkingDirectory = m_SearchDirectory;
-      workspace_initialized = true;
-    } else if (StrEqual(block, "Project")) {
-      rootFile.Projects.push_back(GetProjectVariables(state));
-    } else if (StrEqual(block, "External")) {
-      lua_getglobal(state, "External");
+    if (!LoadFile(state, filePath))
+      return;
 
-      if (!lua_isstring(state, -1)) {
-        lua_pop(state, 1);
-        continue;
-      }
+    ProjectFileConfig fileConfig = {};
+    fileConfig.Directory = directory;
 
-      std::string external = lua_tostring(state, -1);
-      rootFile.Externals.push_back(external);
+    // LoadFile left the list of declarations on top of the stack
+    const int declarations = lua_gettop(state);
+    const lua_Integer count = lua_rawlen(state, declarations);
+    for (lua_Integer n = 1; n <= count; n++) {
+      lua_rawgeti(state, declarations, n);
+      lua_rawgeti(state, -1, 1);
+      const std::string keyword = lua_tostring(state, -1);
       lua_pop(state, 1);
-      std::filesystem::path relativePath = m_SearchDirectory / external;
-      m_TMPPaths.push_back(relativePath);
-    }
-  }
+      // The declared value is now on top of the stack
+      lua_rawgeti(state, -1, 2);
 
-  // Without a workspace there is no root directory to generate into, so stop
-  // before anything gets written
-  if (!workspace_initialized) {
-    Utils::PrintError("No valid Workspace found in " + filePath.generic_string());
-    lua_close(state);
-    return;
-  }
-
-  rootFile.Directory = m_SearchDirectory;
-  fileConfigs.push_back(rootFile);
-
-  // Clear for reuse
-  luaBlocks.clear();
-
-  while (!m_TMPPaths.empty()) {
-    m_ExternalPaths = m_TMPPaths;
-    m_TMPPaths.clear();
-
-    // Sub paths (Externals) should be, for the most part, exactly the same as above
-    for (auto &path : m_ExternalPaths) {
-      luaBlocks = ParseLuaBlocks(path / "prebuild.lua");
-      ProjectFileConfig rootFile = {};
-      for (auto& block : luaBlocks) {
-        if (luaL_dostring(state, block.c_str()) != LUA_OK) {
-          std::cerr << "Failed to execute lua script: " << lua_tostring(state, -1)
-            << std::endl;
-          continue;
+      if (keyword == "External") {
+        if (!lua_isstring(state, -1)) {
+          Utils::PrintError(fileName + ": External must be a string!");
+          return;
         }
-
-        if (StrEqual(block, "Project")) {
-          rootFile.Projects.push_back(GetProjectVariables(state));
-        } else if (StrEqual(block, "External")) {
-          lua_getglobal(state, "External");
-
-          if (!lua_isstring(state, -1)) {
-            lua_pop(state, 1);
-            continue;
-          }
-
-          std::string external = lua_tostring(state, -1);
-          rootFile.Externals.push_back(external);
-          lua_pop(state, 1);
-          std::filesystem::path relativePath = path / external;
-          m_TMPPaths.push_back(relativePath);
+        const std::string external = lua_tostring(state, -1);
+        const std::filesystem::path externalPath = directory / external;
+        if (visited.insert(std::filesystem::weakly_canonical(externalPath)).second) {
+          fileConfig.Externals.push_back(external);
+          directories.push_back(externalPath);
+        } else {
+          Utils::PrintWarning(fileName + ": External \"" + external + "\" is already included, skipping");
         }
+      } else if (!lua_istable(state, -1)) {
+        Utils::PrintError(fileName + ": " + keyword + " must be a table!");
+        return;
+      } else if (keyword == "Project") {
+        fileConfig.Projects.push_back(GetProjectVariables(state));
+      } else if (isRoot && !workspace_initialized) {
+        m_WorkspaceConfig = GetWorkspaceVariables(state);
+        m_WorkspaceConfig.WorkingDirectory = m_SearchDirectory;
+        workspace_initialized = true;
+      } else {
+        Utils::PrintWarning(fileName + ": Only the first Workspace in the root file is used, ignoring this one");
       }
 
-      rootFile.Directory = path;
-      fileConfigs.push_back(rootFile);
+      // Pop the value and its { name, value } pair
+      lua_pop(state, 2);
     }
+    lua_pop(state, 1);
+
+    // Without a workspace there is no root directory to generate into
+    if (!workspace_initialized) {
+      Utils::PrintError("No Workspace found in " + fileName);
+      return;
+    }
+
+    fileConfigs.push_back(fileConfig);
   }
 
   auto platform = Create(m_WorkspaceConfig, fileConfigs);
 }
 
-std::vector<std::string> Platform::ParseLuaBlocks(const std::filesystem::path &filePath) {
-  std::ifstream in(filePath);
-  if (!in.is_open()) {
-    std::cout << "Failed to open: " << filePath.generic_string()
-              << ": Assuming it's a Non-Prebuild File!" << std::endl;
-    return {};
-  }
-  std::stringstream ss;
-  ss << in.rdbuf();
-  in.close();
+bool Platform::LoadFile(lua_State *L, const std::filesystem::path &filePath) {
+  const int top = lua_gettop(L);
 
-  std::vector<std::string> out;
+  lua_newtable(L);
+  const int declarations = lua_gettop(L);
 
-  std::string line;
-  // If 0 (after already being 1) then we end the block
-  uint16_t bracketCount = 0;
-  std::string block = "";
-  while (getline(ss, line)) {
-    line.erase(remove_if(line.begin(), line.end(), isspace), line.end());
-    bool external = strncmp(line.c_str(), "External", strlen("External")) == 0;
+  // Compiles the file without running it
+  bool ok = luaL_loadfile(L, filePath.string().c_str()) == LUA_OK;
+  if (ok) {
+    // The environment replaces the globals for this file only
+    lua_newtable(L);
 
-    // We check for both '{' and '}' in the same line for keywords
-    if (strchr(line.c_str(), '{') != NULL) {
-      bracketCount++;
-    }
-    if (strchr(line.c_str(), '}') != NULL) {
-      bracketCount--;
-    }
+    lua_newtable(L);
+    lua_pushglobaltable(L);
+    lua_setfield(L, -2, "__index"); // Still allows ipairs, string, etc.
+    lua_pushvalue(L, declarations);
+    lua_pushcclosure(L, RecordDeclaration, 1);
+    lua_setfield(L, -2, "__newindex");
+    lua_setmetatable(L, -2);
 
-    if (!line.empty())
-      block.append(line);
-
-    if (bracketCount == 0 || external) {
-      out.push_back(block);
-      block.clear();
-    }
-
+    // The first upvalue of a loaded file is always its environment
+    lua_setupvalue(L, -2, 1);
+    ok = lua_pcall(L, 0, 0, 0) == LUA_OK;
   }
 
-  return out;
+  if (!ok) {
+    const char *error = lua_tostring(L, -1);
+    Utils::PrintError(error ? error : "Unknown lua error");
+    lua_settop(L, top);
+    return false;
+  }
+  return true;
 }
 
+// Expects the Workspace table on top of the stack, and leaves it there
 Platform::WorkspaceConfig Platform::GetWorkspaceVariables(lua_State *L) {
   WorkspaceConfig cfg;
-  lua_getglobal(L, "Workspace");
-
-  if (!lua_istable(L, -1)) {
-    std::cerr << "Workspace must be a table!\n";
-    return cfg;
-  }
-
   lua_pushnil(L);
   int tableIndex = lua_gettop(L) - 1;
 
@@ -273,23 +272,15 @@ Platform::WorkspaceConfig Platform::GetWorkspaceVariables(lua_State *L) {
     lua_pop(L, 1);
   }
 
-  lua_pop(L, 1);
-
   if (cfg.Configurations.empty()) {
     cfg.Configurations = {"Debug", "Release"};
   }
   return cfg;
 }
 
+// Expects the Project table on top of the stack, and leaves it there
 Platform::ProjectConfig Platform::GetProjectVariables(lua_State *L) {
   ProjectConfig cfg;
-  lua_getglobal(L, "Project");
-
-  if (!lua_istable(L, -1)) {
-    std::cerr << "Project must be a table!\n";
-    return cfg;
-  }
-
   lua_pushnil(L);
   int tableIndex = lua_gettop(L) - 1;
 
@@ -339,7 +330,6 @@ Platform::ProjectConfig Platform::GetProjectVariables(lua_State *L) {
     lua_pop(L, 1);
   }
 
-  lua_pop(L, 1);
   return cfg;
 }
 

@@ -98,7 +98,9 @@ public:
   static bool StrEqual(const std::string &in, const std::string &check);
 
 private:
-  std::vector<std::string> ParseLuaBlocks(const std::filesystem::path &filePath);
+  // Runs a prebuild.lua, leaving a list of its { keyword, value } declarations on
+  // top of the Lua stack. On failure, prints the error and leaves nothing.
+  bool LoadFile(lua_State *L, const std::filesystem::path &filePath);
 
   WorkspaceConfig GetWorkspaceVariables(lua_State *L);
   ProjectConfig GetProjectVariables(lua_State *L);
@@ -115,8 +117,5 @@ private:
 private:
   Utils::System m_System;
   std::filesystem::path m_SearchDirectory;
-
-  std::vector<std::filesystem::path> m_ExternalPaths;
-  std::vector<std::filesystem::path> m_TMPPaths;
 };
 } // namespace Prebuild

@@ -1,4 +1,4 @@
-add_library(Test-Ext)
+add_library(Test-Ext STATIC)
 
 set_property(TARGET Test-Ext PROPERTY C_STANDARD 99)
 target_sources(Test-Ext PRIVATE
@@ -14,6 +14,6 @@ target_compile_definitions(Test-Ext PUBLIC
 TEST_DEFINES
 )
 
-target_compile_definitions(Test-Ext PUBLIC GDEFINES)
+target_compile_definitions(Test-Ext PUBLIC ${GDEFINES})
 
 

@@ -19,8 +19,6 @@ Project = {
   },
 
   links = {
-    "lua5.4",
+    "lua",
   },
 }
-
-External = "test"

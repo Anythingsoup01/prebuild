@@ -148,6 +148,14 @@ Platform::Platform(const Utils::System &system,
     }
   }
 
+  // Without a workspace there is no root directory to generate into, so stop
+  // before anything gets written
+  if (!workspace_initialized) {
+    Utils::PrintError("No valid Workspace found in " + filePath.generic_string());
+    lua_close(state);
+    return;
+  }
+
   rootFile.Directory = m_SearchDirectory;
   fileConfigs.push_back(rootFile);
 

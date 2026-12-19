@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 4.3.4)
+cmake_minimum_required(VERSION 4.5.2)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 project(Prebuild LANGUAGES C CXX)
 add_executable(prebuild)
@@ -18,7 +18,7 @@ Prebuild/src
 )
 
 target_link_libraries(prebuild
-lua5.4
+lua
 )
 
 

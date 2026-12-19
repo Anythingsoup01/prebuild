@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 4.3.4)
+cmake_minimum_required(VERSION 4.5.2)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 project(Test-Wks LANGUAGES C CXX)
 set(GDEFINES
@@ -18,7 +18,7 @@ target_include_directories(Test-Proj PRIVATE
 include
 )
 
-target_compile_definitions(Test-Proj PUBLIC GDEFINES)
+target_compile_definitions(Test-Proj PUBLIC ${GDEFINES})
 if(CMAKE_BUILD_TYPE STREQUAL Debug)
 
 target_compile_definitions(Test-Proj PUBLIC

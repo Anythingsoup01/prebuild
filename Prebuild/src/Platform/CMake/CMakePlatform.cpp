@@ -34,9 +34,14 @@ CMakePlatform::CMakePlatform(const WorkspaceConfig &workspaceConfig,
                              const std::vector<ProjectFileConfig> &fileConfigs)
     : m_WorkspaceConfig(workspaceConfig), m_FileConfigs(fileConfigs) {
   std::string tmp = execute_command("cmake --version");
-  size_t eol = tmp.find_first_of("\n");
-  tmp.erase(eol);
-  m_Version = tmp.substr(strlen("cmake version "), eol);
+  const std::string prefix = "cmake version ";
+  // Output is empty when cmake isn't installed or isn't on the PATH
+  if (tmp.compare(0, prefix.length(), prefix) != 0) {
+    Utils::PrintError("Could not get the CMake version, is cmake installed and on your PATH?");
+    return;
+  }
+  size_t eol = tmp.find_first_of("\r\n");
+  m_Version = tmp.substr(prefix.length(), eol - prefix.length());
 
   Build();
 }
@@ -352,7 +357,7 @@ std::string CMakePlatform::BuildProject(ProjectConfig &proj, const std::filesyst
   }
 
   if (!m_WorkspaceConfig.Defines.empty() && !proj.Name.empty()) {
-    out << "target_compile_definitions(" << proj.Name << " PUBLIC GDEFINES)\n";
+    out << "target_compile_definitions(" << proj.Name << " PUBLIC ${GDEFINES})\n";
   }
 
   for (auto &filter : proj.Filters) {

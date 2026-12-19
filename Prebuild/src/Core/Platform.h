@@ -2,7 +2,7 @@
 #include "Core.h"
 #include "Core/Utils.h"
 
-#include <lua5.4/lua.hpp>
+#include <lua.hpp>
 
 const size_t NPOS = std::string::npos;
 
@@ -65,8 +65,8 @@ public:
   struct ProjectConfig {
     std::string Name;
     std::string Dialect;
-    LanguageType Language;
-    KindType Kind;
+    LanguageType Language = LanguageType::CXX;
+    KindType Kind = KindType::CONSOLEAPP;
 
     std::string PrecompiledHeader;
 

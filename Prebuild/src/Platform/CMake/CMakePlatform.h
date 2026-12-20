@@ -11,6 +11,8 @@ public:
 
 private:
   void Build();
+  std::string BuildConfigurations();
+  std::string BuildRequired();
   std::string BuildProjectFiles(const std::string &projName, const std::vector<std::filesystem::path>& files, const std::filesystem::path &relPath, const std::string &config = "");
   std::string BuildProjectKind(const std::string &projName, const KindType &projKind);
   std::string BuildProjectLanguage(const std::string &projName, const LanguageType &projLang, const std::string &projDialect);

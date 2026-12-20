@@ -16,6 +16,15 @@ Project = {
     "${WORKSPACEDIR}/include",
   },
 
+  -- CMake stops if one of these isn't installed. Can have a version: "ZLIB 1.2"
+  required = {
+    "Threads",
+  },
+
+  links = {
+    "Threads::Threads",
+  },
+
   defines = {
     "EXAMPLE_LIB",
   },
@@ -33,7 +42,7 @@ Project = {
       param = "linux", -- linux, windows or macos
 
       files = { "src/linux/*.cpp" },
-      links = { "pthread" },
+      defines = { "EXAMPLE_LINUX" },
     },
     {
       type = "system",

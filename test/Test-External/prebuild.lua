@@ -4,6 +4,14 @@ Project = {
   language = "C",
   dialect = "99",
 
+  required = {
+    "Threads",
+  },
+
+  links = {
+    "Threads::Threads",
+  },
+
   files = {
     "src/**.c",
   },

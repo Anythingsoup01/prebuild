@@ -27,6 +27,7 @@ public:
     // Oldest CMake version allowed to build the generated files
     std::string CMakeVersion = "3.20";
 
+    // Allowed build types, the first is the default. Empty leaves it up to CMake
     std::vector<std::string> Configurations;
     std::vector<std::string> Defines;
     std::vector<std::string> CompileFlags;
@@ -54,6 +55,9 @@ public:
     KindType Kind = KindType::CONSOLEAPP;
 
     std::string PrecompiledHeader;
+
+    // Packages that have to be installed
+    std::vector<std::string> Required;
 
     std::filesystem::path WorkingDirectory;
 

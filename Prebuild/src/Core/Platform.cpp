@@ -180,6 +180,19 @@ Platform::Platform(const Utils::System &system,
     fileConfigs.push_back(fileConfig);
   }
 
+  // Only a warning, since an external can be shared between workspaces
+  const std::vector<std::string> &configurations = m_WorkspaceConfig.Configurations;
+  for (auto &file : fileConfigs) {
+    for (auto &project : file.Projects) {
+      for (auto &filter : project.Filters) {
+        if (filter.Type == "configuration" && !configurations.empty() &&
+            std::find(configurations.begin(), configurations.end(), filter.Param) == configurations.end()) {
+          Utils::PrintWarning(project.Name + ": Filter \"" + filter.Param + "\" is not in the configurations of the Workspace, so it's never used");
+        }
+      }
+    }
+  }
+
   auto platform = Create(m_WorkspaceConfig, fileConfigs);
 }
 
@@ -237,9 +250,6 @@ Platform::WorkspaceConfig Platform::GetWorkspaceVariables(lua_State *L) {
     lua_pop(L, 1);
   }
 
-  if (cfg.Configurations.empty()) {
-    cfg.Configurations = {"Debug", "Release"};
-  }
   return cfg;
 }
 
@@ -271,6 +281,8 @@ Platform::ProjectConfig Platform::GetProjectVariables(lua_State *L) {
       for (auto file : tmp) {
         cfg.IncludedDirectories.push_back(file);
       }
+    } else if (StrEqual(key, "required")) {
+      cfg.Required = GetTableVariables(L, "required");
     } else if (StrEqual(key, "links")) {
       cfg.Links = GetTableVariables(L, "links");
     } else if (StrEqual(key, "defines")) {

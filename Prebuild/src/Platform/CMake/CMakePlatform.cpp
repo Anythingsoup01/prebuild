@@ -3,6 +3,7 @@
 #include "CMakePlatform.h"
 #include "Core/Utils.h"
 
+#include <set>
 #include <stdexcept>
 
 namespace Prebuild {
@@ -99,6 +100,7 @@ void CMakePlatform::Build() {
   if (containsCXX)
     ss << " CXX";
   ss << ")\n";
+  ss << BuildConfigurations() << BuildRequired();
   if (!m_WorkspaceConfig.Defines.empty()) {
     ss << "set(GDEFINES\n";
     for (auto &def : m_WorkspaceConfig.Defines)
@@ -124,6 +126,52 @@ void CMakePlatform::Build() {
     if (!out)
       throw std::runtime_error("Could not write " + path.generic_string());
   }
+}
+
+// Sets which build types exist, the first one is used if none is chosen
+std::string CMakePlatform::BuildConfigurations() {
+  if (m_WorkspaceConfig.Configurations.empty())
+    return std::string();
+
+  std::string list;
+  for (auto &configuration : m_WorkspaceConfig.Configurations)
+    list += " " + Quote(configuration);
+
+  std::stringstream out;
+  // A project that includes this one picks the build type itself
+  out << "\nif(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)\n"
+      << "set(PREBUILD_CONFIGURATIONS" << list << ")\n"
+      << "get_property(PREBUILD_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)\n"
+      // Visual Studio, Xcode... where it's chosen while building
+      << "if(PREBUILD_MULTI_CONFIG)\n"
+      << "set(CMAKE_CONFIGURATION_TYPES ${PREBUILD_CONFIGURATIONS})\n"
+      // Makefiles, Ninja... where it's chosen with CMAKE_BUILD_TYPE
+      << "elseif(NOT CMAKE_BUILD_TYPE)\n"
+      << "set(CMAKE_BUILD_TYPE " << Quote(m_WorkspaceConfig.Configurations.front()) << ")\n"
+      << "elseif(NOT CMAKE_BUILD_TYPE IN_LIST PREBUILD_CONFIGURATIONS)\n"
+      << "message(FATAL_ERROR \"Unknown configuration ${CMAKE_BUILD_TYPE}, expected one of: ${PREBUILD_CONFIGURATIONS}\")\n"
+      << "endif()\n"
+      << "endif()\n\n";
+  return out.str();
+}
+
+// In the root file, so a package is also found by projects in other folders
+// that link to the one that needs it
+std::string CMakePlatform::BuildRequired() {
+  std::stringstream out;
+  std::set<std::string> added;
+  for (auto &file : m_FileConfigs) {
+    for (auto &project : file.Projects) {
+      for (auto &package : project.Required) {
+        // Not quoted, so a version or components can be added to the name
+        if (added.insert(package).second)
+          out << "find_package(" << package << " REQUIRED)\n";
+      }
+    }
+  }
+  if (!added.empty())
+    out << "\n";
+  return out.str();
 }
 
 // PROJECT_SOURCE_DIR stays correct when another project includes this one,
@@ -280,7 +328,8 @@ std::string CMakePlatform::BuildProjectIncludeDirs(const std::string &projName, 
   for (auto &dir : projIncludeDirs) {
     std::filesystem::path path = ExpandKeyword(dir);
     // CMake only resolves relative folders outside of $<CONFIG:...>
-    if (!config.empty() && path.is_relative() && !UsesWorkspaceDir(dir))
+    const bool startsWithVariable = path.generic_string().compare(0, 2, "${") == 0;
+    if (!config.empty() && path.is_relative() && !startsWithVariable)
       path = "${CMAKE_CURRENT_SOURCE_DIR}" / path;
     out << Quote(ForConfig(path.generic_string(), config)) << "\n";
   }

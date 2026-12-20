@@ -11,6 +11,10 @@ include
 ${PROJECT_SOURCE_DIR}/include
 )
 
+target_link_libraries(Test-Ext
+Threads::Threads
+)
+
 target_compile_definitions(Test-Ext PUBLIC
 TEST_DEFINES
 )

@@ -7,6 +7,9 @@ Workspace = {
   -- The quotes are required, as a number 3.20 would turn into 3.2
   cmakeversion = "3.20",
 
+  -- Allowed build types, the first is used if you don't choose one
+  configurations = { "Debug", "Release", "RelWithDebInfo" },
+
   -- Added to every project
   defines = {
     "EXAMPLE_DEFINE",

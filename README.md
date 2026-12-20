@@ -69,7 +69,7 @@ Required in the root file. A `Workspace` inside an external is ignored with a wa
 | `cmakeversion` | Oldest CMake version allowed, in quotes. Defaults to `"3.20"` |
 | `defines` | Defines for every project |
 | `flags` | Compiler flags for every project |
-| `configurations` | Reserved for later, has no effect yet |
+| `configurations` | Allowed build types, the first is the default. See below |
 
 #### Project
 A file can have any number of projects.
@@ -83,10 +83,30 @@ A file can have any number of projects.
 | `pch` | Precompiled header |
 | `files` | Source files, can use wildcards |
 | `includedirs` | Include directories |
+| `required` | Packages that have to be installed. See below |
 | `links` | Projects or libraries to link |
 | `defines` | Defines, also passed on to projects that link this one |
 | `flags` | Compiler flags, one per entry |
 | `filters` | Values for one system or configuration, see below |
+
+#### Configurations
+```lua
+configurations = { "Debug", "Release", "RelWithDebInfo" }
+```
+Without `-DCMAKE_BUILD_TYPE`, the first one is used. Any other build type is an error. If you leave `configurations` out, CMake decides.
+
+CMake comes with `Debug`, `Release`, `RelWithDebInfo` (release with debug info) and `MinSizeRel`. You can add your own names too, but those start without any compiler flags, so add them with a `configuration` filter.
+
+#### Required packages
+```lua
+required = { "Threads", "ZLIB 1.2" },
+links = { "Threads::Threads", "ZLIB::ZLIB" },
+```
+These are written to the `CMakeLists.txt` of the root file, so every project can use them.
+
+CMake stops with an error if a package isn't installed. It only checks, so you have to install them yourself. A version is optional, and is usually the oldest one allowed.
+
+The names are the ones CMake uses in `find_package`, which can differ from the name in your package manager. What to put in `links` is listed in the documentation of each package.
 
 #### External
 Adds another folder, relative to the current file. Repeat the line to add more.

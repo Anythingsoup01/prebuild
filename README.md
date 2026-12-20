@@ -148,7 +148,9 @@ filters = {
 | `system` | `linux`, `windows` or `macos` |
 | `configuration` | Any configuration, such as `Debug` or `Release` |
 
-Filters can have `files`, `includedirs`, `defines`, `links` and `flags`. These are added to the values of the project.
+Filters can have `files`, `includedirs`, `defines`, `links`, `flags` and `required`. These are added to the values of the project.
+
+`required` only works in `system` filters, since CMake looks for packages before the configuration is known.
 
 CMake's Xcode generator doesn't support `files` in a `configuration` filter.
 

@@ -3,6 +3,7 @@
 #include "CMakePlatform.h"
 #include "Core/Utils.h"
 
+#include <map>
 #include <set>
 #include <stdexcept>
 
@@ -159,17 +160,37 @@ std::string CMakePlatform::BuildConfigurations() {
 // that link to the one that needs it
 std::string CMakePlatform::BuildRequired() {
   std::stringstream out;
-  std::set<std::string> added;
+  std::set<std::string> always;
   for (auto &file : m_FileConfigs) {
     for (auto &project : file.Projects) {
       for (auto &package : project.Required) {
         // Not quoted, so a version or components can be added to the name
-        if (added.insert(package).second)
+        if (always.insert(package).second)
           out << "find_package(" << package << " REQUIRED)\n";
       }
     }
   }
-  if (!added.empty())
+
+  // Packages from system filters, grouped by the if() of their system
+  std::map<std::string, std::set<std::string>> systems;
+  for (auto &file : m_FileConfigs) {
+    for (auto &project : file.Projects) {
+      for (auto &filter : project.Filters) {
+        for (auto &package : filter.Required) {
+          if (always.count(package) == 0)
+            systems[StartFilterSystem(filter)].insert(package);
+        }
+      }
+    }
+  }
+  for (auto &[start, packages] : systems) {
+    out << start;
+    for (auto &package : packages)
+      out << "find_package(" << package << " REQUIRED)\n";
+    out << "endif()\n";
+  }
+
+  if (out.tellp() > 0)
     out << "\n";
   return out.str();
 }

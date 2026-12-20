@@ -40,6 +40,7 @@ public:
   struct FilterConfig {
     std::string Type;
     std::string Param;
+    std::vector<std::string> Required;
     std::vector<std::filesystem::path> Files;
     std::vector<std::filesystem::path> IncludedDirectories;
     std::vector<std::string> Defines;

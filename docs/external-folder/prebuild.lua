@@ -35,7 +35,8 @@ Project = {
   },
 
   -- Filters add to the values above, but only for one system or configuration.
-  -- They can have files, includedirs, defines, links and flags
+  -- They can have files, includedirs, defines, links and flags.
+  -- System filters can also have required
   filters = {
     {
       type = "system",

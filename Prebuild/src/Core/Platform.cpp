@@ -336,6 +336,8 @@ Platform::FilterConfig Platform::ProcessFilter(lua_State *L, const std::string &
       cfg.Type = GetStringVariable(L, "type");
     } else if (StrEqual(key, "param")) {
       cfg.Param = GetStringVariable(L, "param");
+    } else if (StrEqual(key, "required")) {
+      cfg.Required = GetTableVariables(L, "required");
     } else if (StrEqual(key, "files")) {
       std::vector<std::string> tmp = GetTableVariables(L, "files");
       for (auto &file : tmp)
@@ -363,6 +365,9 @@ Platform::FilterConfig Platform::ProcessFilter(lua_State *L, const std::string &
   } else if (cfg.Type == "configuration") {
     if (cfg.Param.empty())
       throw std::runtime_error("a configuration filter needs a param, like param = \"Debug\"");
+    // CMake looks for packages before the configuration is known
+    if (!cfg.Required.empty())
+      throw std::runtime_error("\"required\" only works in system filters, move it to the project");
   } else {
     throw std::runtime_error("unknown filter type \"" + cfg.Type + "\", expected system or configuration");
   }

@@ -198,6 +198,13 @@ Filters can have `files`, `includedirs`, `defines`, `links`, `flags`, `required`
 
 `kind` switches a `StaticLib` or `SharedLib` project between those two. Other kinds aren't allowed, since a program can't be linked. If more than one filter with a `kind` matches, the first one is used.
 
+On Linux, a `StaticLib` that is linked into a `SharedLib` has to be built with `-fPIC`, or linking fails with `recompile with -fPIC`. Prebuild doesn't add it, since other static libraries don't need it. Add it to the static library, for example only when the option is on:
+```lua
+filters = {
+  { type = "option", param = "MYLIB_SHARED", flags = { "-fPIC" } },
+},
+```
+
 CMake's Xcode generator doesn't support `files` in a `configuration` filter.
 
 ### License

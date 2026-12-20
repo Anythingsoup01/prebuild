@@ -45,6 +45,10 @@ std::vector<std::string> GetTableVariables(lua_State *L,
   return out;
 }
 
+static void WarnUnknownOption(const std::string &where, const std::string &key) {
+  Utils::PrintWarning(where + ": Unknown option \"" + key + "\", ignoring it");
+}
+
 // Reads the key during lua_next. Only strings are allowed, since lua_tostring
 // would convert a number in place and break lua_next
 static std::string GetKey(lua_State *L) {
@@ -147,19 +151,21 @@ Platform::Platform(const Utils::System &system,
       } else if (!lua_istable(state, -1)) {
         throw std::runtime_error(fileName + ": " + keyword + " must be a table!");
       } else if (keyword == "Project") {
+        const std::string where = fileName + ": Project " + std::to_string(fileConfig.Projects.size() + 1);
         try {
-          ProjectConfig project = GetProjectVariables(state);
+          ProjectConfig project = GetProjectVariables(state, where);
           project.WorkingDirectory = directory;
           fileConfig.Projects.push_back(project);
         } catch (const std::runtime_error &e) {
           // Say which file and project it was
-          throw std::runtime_error(fileName + ": Project " + std::to_string(fileConfig.Projects.size() + 1) + ": " + e.what());
+          throw std::runtime_error(where + ": " + e.what());
         }
       } else if (isRoot && !workspace_initialized) {
+        const std::string where = fileName + ": Workspace";
         try {
-          m_WorkspaceConfig = GetWorkspaceVariables(state);
+          m_WorkspaceConfig = GetWorkspaceVariables(state, where);
         } catch (const std::runtime_error &e) {
-          throw std::runtime_error(fileName + ": Workspace: " + e.what());
+          throw std::runtime_error(where + ": " + e.what());
         }
         m_WorkspaceConfig.WorkingDirectory = m_SearchDirectory;
         workspace_initialized = true;
@@ -226,7 +232,7 @@ void Platform::LoadFile(lua_State *L, const std::filesystem::path &filePath) {
 }
 
 // Expects the Workspace table on top of the stack, and leaves it there
-Platform::WorkspaceConfig Platform::GetWorkspaceVariables(lua_State *L) {
+Platform::WorkspaceConfig Platform::GetWorkspaceVariables(lua_State *L, const std::string &where) {
   WorkspaceConfig cfg;
   lua_pushnil(L);
   int tableIndex = lua_gettop(L) - 1;
@@ -246,6 +252,8 @@ Platform::WorkspaceConfig Platform::GetWorkspaceVariables(lua_State *L) {
       cfg.Defines = GetTableVariables(L, "defines");
     } else if (StrEqual(key, "flags")) {
       cfg.CompileFlags = GetTableVariables(L, "flags");
+    } else {
+      WarnUnknownOption(where, key);
     }
     lua_pop(L, 1);
   }
@@ -254,7 +262,7 @@ Platform::WorkspaceConfig Platform::GetWorkspaceVariables(lua_State *L) {
 }
 
 // Expects the Project table on top of the stack, and leaves it there
-Platform::ProjectConfig Platform::GetProjectVariables(lua_State *L) {
+Platform::ProjectConfig Platform::GetProjectVariables(lua_State *L, const std::string &where) {
   ProjectConfig cfg;
   lua_pushnil(L);
   int tableIndex = lua_gettop(L) - 1;
@@ -299,9 +307,11 @@ Platform::ProjectConfig Platform::GetProjectVariables(lua_State *L) {
       int configIndex = lua_gettop(L) - 1;
 
       while (lua_next(L, configIndex) != 0) {
-        cfg.Filters.push_back(ProcessFilter(L));
+        cfg.Filters.push_back(ProcessFilter(L, where + ": Filter " + std::to_string(cfg.Filters.size() + 1)));
         lua_pop(L, 1);
       }
+    } else {
+      WarnUnknownOption(where, key);
     }
 
     lua_pop(L, 1);
@@ -310,7 +320,7 @@ Platform::ProjectConfig Platform::GetProjectVariables(lua_State *L) {
   return cfg;
 }
 
-Platform::FilterConfig Platform::ProcessFilter(lua_State *L) {
+Platform::FilterConfig Platform::ProcessFilter(lua_State *L, const std::string &where) {
   if (!lua_istable(L, -1)) {
     throw std::runtime_error(std::string("each filter must be a table, got ") + luaL_typename(L, -1));
   }
@@ -340,6 +350,8 @@ Platform::FilterConfig Platform::ProcessFilter(lua_State *L) {
       cfg.CompileFlags = GetTableVariables(L, "flags");
     } else if (StrEqual(key, "links")) {
       cfg.Links = GetTableVariables(L, "links");
+    } else {
+      WarnUnknownOption(where, key);
     }
 
     lua_pop(L, 1);

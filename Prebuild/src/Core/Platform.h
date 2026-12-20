@@ -91,10 +91,11 @@ private:
   // top of the Lua stack. Throws if the file has an error.
   void LoadFile(lua_State *L, const std::filesystem::path &filePath);
 
-  WorkspaceConfig GetWorkspaceVariables(lua_State *L);
-  ProjectConfig GetProjectVariables(lua_State *L);
+  // where is the file and block being read, for warnings
+  WorkspaceConfig GetWorkspaceVariables(lua_State *L, const std::string &where);
+  ProjectConfig GetProjectVariables(lua_State *L, const std::string &where);
 
-  FilterConfig ProcessFilter(lua_State *L);
+  FilterConfig ProcessFilter(lua_State *L, const std::string &where);
 
   LanguageType StringToLanguageType(const std::string &langStr);
   KindType StringToKindType(const std::string &kindStr);

@@ -77,7 +77,7 @@ A file can have any number of projects.
 | Option | Description |
 |---|---|
 | `name` | Name of the project, used by other projects to link to it |
-| `kind` | `ConsoleApp` (default), `StaticLib` or `SharedLib` |
+| `kind` | `ConsoleApp` (default), `StaticLib`, `SharedLib` or `Test` |
 | `language` | `C++` (default) or `C` |
 | `dialect` | The C or C++ standard, such as `"20"` |
 | `pch` | Precompiled header |
@@ -88,6 +88,8 @@ A file can have any number of projects.
 | `defines` | Defines, also passed on to projects that link this one |
 | `flags` | Compiler flags, one per entry |
 | `filters` | Values for one system or configuration, see below |
+
+`kind` and `language` have to be written exactly as above, anything else is an error. Options that Prebuild doesn't know give a warning and are ignored.
 
 #### Configurations
 ```lua
@@ -107,6 +109,30 @@ These are written to the `CMakeLists.txt` of the root file, so every project can
 CMake stops with an error if a package isn't installed. It only checks, so you have to install them yourself. A version is optional, and is usually the oldest one allowed.
 
 The names are the ones CMake uses in `find_package`, which can differ from the name in your package manager. What to put in `links` is listed in the documentation of each package.
+
+#### Tests
+```lua
+Project = {
+  name = "my-lib-tests",
+  kind = "Test",
+  language = "C++",
+  dialect = "20",
+
+  files = { "tests/*.cpp" },
+  links = { "my-lib" },
+}
+```
+A test is a program that returns 0 if it passes, and anything else if it fails. Build the project, then run every test with:
+```
+ctest --test-dir build --output-on-failure
+```
+With Visual Studio, Xcode and other generators with more than one configuration, also add which one to test, like `-C Debug`.
+
+- Tests can use the include directories of the projects they link
+- Tests run in the folder of their `prebuild.lua`, so they can open files next to it
+- Tests, and the packages only they require, are skipped when another project includes yours
+
+Only libraries can be linked, not a `ConsoleApp`. To test a program, move everything except `main` into a `StaticLib`, and link that in both the program and the test.
 
 #### External
 Adds another folder, relative to the current file. Repeat the line to add more.

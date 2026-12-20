@@ -22,7 +22,8 @@ Workspace = {
 
 Project = {
   name = "example-app",
-  kind = "ConsoleApp", -- ConsoleApp, StaticLib or SharedLib
+  -- These two have to be written exactly like this, capitals included
+  kind = "ConsoleApp", -- ConsoleApp, StaticLib, SharedLib or Test
   language = "C++",    -- C++ or C
   dialect = "17",      -- The C or C++ standard, depending on the language
 
@@ -40,6 +41,23 @@ Project = {
   },
 
   -- Other projects, or libraries installed on the system
+  links = {
+    "example-lib",
+  },
+}
+
+-- A program that returns 0 if it passes, run with: ctest --test-dir build
+-- It can use the include directories of the projects it links
+Project = {
+  name = "example-tests",
+  kind = "Test",
+  language = "C++",
+  dialect = "17",
+
+  files = {
+    "tests/*.cpp",
+  },
+
   links = {
     "example-lib",
   },

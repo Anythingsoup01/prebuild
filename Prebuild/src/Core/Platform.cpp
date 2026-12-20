@@ -186,6 +186,8 @@ Platform::Platform(const Utils::System &system,
     fileConfigs.push_back(fileConfig);
   }
 
+  CheckTestLinks(fileConfigs);
+
   // Only a warning, since an external can be shared between workspaces
   const std::vector<std::string> &configurations = m_WorkspaceConfig.Configurations;
   for (auto &file : fileConfigs) {
@@ -200,6 +202,32 @@ Platform::Platform(const Utils::System &system,
   }
 
   auto platform = Create(m_WorkspaceConfig, fileConfigs);
+}
+
+void Platform::CheckTestLinks(const std::vector<ProjectFileConfig> &fileConfigs) {
+  std::set<std::string> programs;
+  for (auto &file : fileConfigs) {
+    for (auto &project : file.Projects) {
+      if (project.Kind == KindType::CONSOLEAPP || project.Kind == KindType::TEST)
+        programs.insert(project.Name);
+    }
+  }
+
+  for (auto &file : fileConfigs) {
+    for (auto &project : file.Projects) {
+      if (project.Kind != KindType::TEST)
+        continue;
+
+      std::vector<std::string> links = project.Links;
+      for (auto &filter : project.Filters)
+        links.insert(links.end(), filter.Links.begin(), filter.Links.end());
+
+      for (auto &link : links) {
+        if (programs.count(link) != 0)
+          throw std::runtime_error(project.Name + ": Can't link \"" + link + "\", since it's a program. Move the code to test into a StaticLib, and link that in both");
+      }
+    }
+  }
 }
 
 void Platform::LoadFile(lua_State *L, const std::filesystem::path &filePath) {
@@ -380,7 +408,7 @@ Platform::StringToLanguageType(const std::string &langStr) {
     return LanguageType::C;
   if (langStr == "C++")
     return LanguageType::CXX;
-  return LanguageType::CXX;
+  throw std::runtime_error("unknown language \"" + langStr + "\", expected C or C++");
 }
 
 Platform::KindType Platform::StringToKindType(const std::string &kindStr) {
@@ -390,7 +418,9 @@ Platform::KindType Platform::StringToKindType(const std::string &kindStr) {
     return KindType::SHAREDLIB;
   if (kindStr == "ConsoleApp")
     return KindType::CONSOLEAPP;
-  return KindType::CONSOLEAPP;
+  if (kindStr == "Test")
+    return KindType::TEST;
+  throw std::runtime_error("unknown kind \"" + kindStr + "\", expected ConsoleApp, StaticLib, SharedLib or Test");
 }
 
 Scope<Platform> Platform::Create(const WorkspaceConfig &workspaceConfig,

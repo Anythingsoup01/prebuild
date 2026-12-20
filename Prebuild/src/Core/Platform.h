@@ -13,6 +13,7 @@ public:
     STATICLIB,
     SHAREDLIB,
     CONSOLEAPP,
+    TEST,
   };
 
   enum class LanguageType {
@@ -100,6 +101,9 @@ private:
 
   LanguageType StringToLanguageType(const std::string &langStr);
   KindType StringToKindType(const std::string &kindStr);
+
+  // Throws if a test links a program, which only works with libraries
+  void CheckTestLinks(const std::vector<ProjectFileConfig> &fileConfigs);
 
   Scope<Platform> Create(const WorkspaceConfig &workspaceConfig,
                          const std::vector<ProjectFileConfig> &fileConfigs);

@@ -101,7 +101,7 @@ void CMakePlatform::Build() {
   if (containsCXX)
     ss << " CXX";
   ss << ")\n";
-  ss << BuildConfigurations() << BuildRequired();
+  ss << BuildConfigurations() << BuildEnableTesting() << BuildRequired();
   if (!m_WorkspaceConfig.Defines.empty()) {
     ss << "set(GDEFINES\n";
     for (auto &def : m_WorkspaceConfig.Defines)
@@ -129,6 +129,9 @@ void CMakePlatform::Build() {
   }
 }
 
+// False when another project includes this one
+static const char *TopLevelCondition = "CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR";
+
 // Sets which build types exist, the first one is used if none is chosen
 std::string CMakePlatform::BuildConfigurations() {
   if (m_WorkspaceConfig.Configurations.empty())
@@ -140,7 +143,7 @@ std::string CMakePlatform::BuildConfigurations() {
 
   std::stringstream out;
   // A project that includes this one picks the build type itself
-  out << "\nif(CMAKE_SOURCE_DIR STREQUAL PROJECT_SOURCE_DIR)\n"
+  out << "\nif(" << TopLevelCondition << ")\n"
       << "set(PREBUILD_CONFIGURATIONS" << list << ")\n"
       << "get_property(PREBUILD_MULTI_CONFIG GLOBAL PROPERTY GENERATOR_IS_MULTI_CONFIG)\n"
       // Visual Studio, Xcode... where it's chosen while building
@@ -156,6 +159,25 @@ std::string CMakePlatform::BuildConfigurations() {
   return out.str();
 }
 
+// Has to be in the root file, for ctest to work from the build folder
+std::string CMakePlatform::BuildEnableTesting() {
+  for (auto &file : m_FileConfigs) {
+    for (auto &project : file.Projects) {
+      if (project.Kind == KindType::TEST)
+        return std::string("if(") + TopLevelCondition + ")\nenable_testing()\nendif()\n\n";
+    }
+  }
+  return std::string();
+}
+
+static std::string SystemCondition(const std::string &system) {
+  if (system == "linux")
+    return "UNIX AND NOT APPLE";
+  if (system == "windows")
+    return "WIN32";
+  return "APPLE";
+}
+
 // In the root file, so a package is also found by projects in other folders
 // that link to the one that needs it
 std::string CMakePlatform::BuildRequired() {
@@ -163,6 +185,8 @@ std::string CMakePlatform::BuildRequired() {
   std::set<std::string> always;
   for (auto &file : m_FileConfigs) {
     for (auto &project : file.Projects) {
+      if (project.Kind == KindType::TEST)
+        continue;
       for (auto &package : project.Required) {
         // Not quoted, so a version or components can be added to the name
         if (always.insert(package).second)
@@ -171,20 +195,27 @@ std::string CMakePlatform::BuildRequired() {
     }
   }
 
-  // Packages from system filters, grouped by the if() of their system
-  std::map<std::string, std::set<std::string>> systems;
+  // Packages that are only needed for one system or for tests, grouped by condition
+  std::map<std::string, std::set<std::string>> conditional;
+  auto add = [&](const std::string &condition, const std::vector<std::string> &packages) {
+    for (auto &package : packages) {
+      if (always.count(package) == 0)
+        conditional[condition].insert(package);
+    }
+  };
   for (auto &file : m_FileConfigs) {
     for (auto &project : file.Projects) {
+      const bool isTest = project.Kind == KindType::TEST;
+      if (isTest)
+        add(TopLevelCondition, project.Required);
       for (auto &filter : project.Filters) {
-        for (auto &package : filter.Required) {
-          if (always.count(package) == 0)
-            systems[StartFilterSystem(filter)].insert(package);
-        }
+        if (filter.Type == "system")
+          add((isTest ? std::string(TopLevelCondition) + " AND " : "") + SystemCondition(filter.Param), filter.Required);
       }
     }
   }
-  for (auto &[start, packages] : systems) {
-    out << start;
+  for (auto &[condition, packages] : conditional) {
+    out << "if (" << condition << ")\n";
     for (auto &package : packages)
       out << "find_package(" << package << " REQUIRED)\n";
     out << "endif()\n";
@@ -317,6 +348,7 @@ std::string CMakePlatform::BuildProjectKind(const std::string &projName, const K
       out << "add_library(" << projName << " SHARED)\n";
       break;
     }
+    case KindType::TEST:
     case KindType::CONSOLEAPP: {
       out << "add_executable(" << projName << ")\n";
       break;
@@ -372,6 +404,20 @@ std::string CMakePlatform::BuildProjectLinks(const std::string &projName, const 
   return out.str();
 }
 
+std::string CMakePlatform::BuildTestIncludeDirs(const std::string &projName, const std::vector<std::string> &links, const std::string &config) {
+  std::stringstream out;
+  for (auto &file : m_FileConfigs) {
+    for (auto &project : file.Projects) {
+      // Links can also be system libraries, which have no include directories here
+      if (std::find(links.begin(), links.end(), project.Name) == links.end())
+        continue;
+      out << "target_include_directories(" << projName << " PRIVATE "
+          << Quote(ForConfig("$<TARGET_PROPERTY:" + project.Name + ",INCLUDE_DIRECTORIES>", config)) << ")\n";
+    }
+  }
+  return out.str();
+}
+
 std::string CMakePlatform::BuildProjectFlags(const std::string &projName, const std::vector<std::string> projFlags, const std::string &config) {
   std::stringstream out;
   out << "target_compile_options(" << projName << " PRIVATE\n";
@@ -392,6 +438,11 @@ std::string CMakePlatform::BuildProjectDefines(const std::string &projName, cons
 
 std::string CMakePlatform::BuildProject(ProjectConfig &proj, const std::filesystem::path &relPath) {
   std::stringstream out;
+  const bool isTest = proj.Kind == KindType::TEST;
+
+  // Other projects that include this one don't need its tests
+  if (isTest)
+    out << "if(" << TopLevelCondition << ")\n";
 
   out << BuildProjectKind(proj.Name, proj.Kind) << "\n";
   out << BuildProjectLanguage(proj.Name, proj.Language, proj.Dialect);
@@ -411,6 +462,8 @@ std::string CMakePlatform::BuildProject(ProjectConfig &proj, const std::filesyst
 
   if (!proj.Links.empty()) {
     out << BuildProjectLinks(proj.Name, proj.Links) << "\n";
+    if (isTest)
+      out << BuildTestIncludeDirs(proj.Name, proj.Links) << "\n";
   }
   if (!proj.CompileFlags.empty()) {
     out << BuildProjectFlags(proj.Name, proj.CompileFlags) << "\n";
@@ -429,22 +482,17 @@ std::string CMakePlatform::BuildProject(ProjectConfig &proj, const std::filesyst
     out << BuildFilter(filter);
   }
 
+  // Runs in the folder of the prebuild.lua, so tests can open files next to it
+  if (isTest) {
+    out << "add_test(NAME " << proj.Name << " COMMAND " << proj.Name << " WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR})\n"
+        << "endif()\n";
+  }
+
   return out.str();
 }
 
 std::string CMakePlatform::StartFilterSystem(const FilterConfig &cfg) {
-  std::stringstream out;
-
-  std::string platform;
-  if (StrEqual(cfg.Param, "linux"))
-    platform = "UNIX AND NOT APPLE";
-  if (StrEqual(cfg.Param, "windows"))
-    platform = "WIN32";
-  if (StrEqual(cfg.Param, "macos"))
-    platform = "APPLE";
-
-  out << "if (" << platform << ")\n";
-  return out.str();
+  return "if (" + SystemCondition(cfg.Param) + ")\n";
 }
 
 std::string CMakePlatform::BuildFilter(const FilterConfig &cfg) {
@@ -471,6 +519,8 @@ std::string CMakePlatform::BuildFilter(const FilterConfig &cfg) {
 
   if (!cfg.Links.empty()) {
     out << BuildProjectLinks(cfg.ParentProject->Name, cfg.Links, config) << "\n";
+    if (cfg.ParentProject->Kind == KindType::TEST)
+      out << BuildTestIncludeDirs(cfg.ParentProject->Name, cfg.Links, config) << "\n";
   }
 
   if (!cfg.CompileFlags.empty()) {

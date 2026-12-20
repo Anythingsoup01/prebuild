@@ -69,6 +69,28 @@ static std::string GetKey(lua_State *L) {
   return lua_tostring(L, -2);
 }
 
+// Reads External = { path = "folder", ignore_prebuild_files = true }, the table on top of the stack
+static void GetExternalVariables(lua_State *L, const std::string &where, std::string &path, bool &ignorePrebuildFiles) {
+  lua_pushnil(L);
+  const int tableIndex = lua_gettop(L) - 1;
+  while (lua_next(L, tableIndex) != 0) {
+    std::string key = GetKey(L);
+    if (key == "path") {
+      path = GetStringVariable(L, "path");
+    } else if (key == "ignore_prebuild_files") {
+      if (!lua_isboolean(L, -1))
+        throw std::runtime_error(std::string("\"ignore_prebuild_files\" must be true or false, got ") + luaL_typename(L, -1));
+      ignorePrebuildFiles = lua_toboolean(L, -1);
+    } else {
+      WarnUnknownOption(where, key);
+    }
+    lua_pop(L, 1);
+  }
+
+  if (path.empty())
+    throw std::runtime_error("needs a path, like { path = \"folder\" }");
+}
+
 // Called by Lua whenever a prebuild.lua assigns a global that isn't stored yet.
 // Keywords are recorded in order (and never stored, so assigning the same one
 // again ends up here too), anything else becomes a normal variable.
@@ -148,14 +170,31 @@ Platform::Platform(const Utils::System &system,
       lua_rawgeti(state, -1, 2);
 
       if (keyword == "External") {
-        if (!lua_isstring(state, -1)) {
-          throw std::runtime_error(fileName + ": External must be a string!");
+        std::string external;
+        bool ignorePrebuildFiles = false;
+        if (lua_isstring(state, -1)) {
+          // External = "folder" is short for External = { path = "folder" }
+          external = lua_tostring(state, -1);
+        } else if (lua_istable(state, -1)) {
+          const std::string where = fileName + ": External";
+          try {
+            GetExternalVariables(state, where, external, ignorePrebuildFiles);
+          } catch (const std::runtime_error &e) {
+            throw std::runtime_error(where + ": " + e.what());
+          }
+        } else {
+          throw std::runtime_error(fileName + ": External must be a path, or a table like { path = \"folder\" }");
         }
-        const std::string external = lua_tostring(state, -1);
+
         const std::filesystem::path externalPath = directory / external;
         if (visited.insert(std::filesystem::weakly_canonical(externalPath)).second) {
           fileConfig.Externals.push_back(external);
-          directories.push_back(externalPath);
+          if (!ignorePrebuildFiles) {
+            directories.push_back(externalPath);
+          } else if (!std::filesystem::exists(externalPath / "CMakeLists.txt")) {
+            // Its own CMakeLists.txt is used as it is, so it has to exist
+            throw std::runtime_error(fileName + ": External \"" + external + "\" ignores prebuild files, but has no CMakeLists.txt");
+          }
         } else {
           Utils::PrintWarning(fileName + ": External \"" + external + "\" is already included, skipping");
         }

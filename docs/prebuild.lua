@@ -72,3 +72,7 @@ Project = {
 -- Adds another folder, see external-folder/prebuild.lua.
 -- For more than one, repeat the line
 External = "external-folder"
+
+-- The same as a table. With ignore_prebuild_files = true, the folder's
+-- prebuild.lua isn't read and its own CMakeLists.txt is used as it is
+-- External = { path = "external-folder", ignore_prebuild_files = false }

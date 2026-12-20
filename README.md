@@ -149,8 +149,11 @@ Only libraries can be linked, not a `ConsoleApp`. To test a program, move everyt
 Adds another folder, relative to the current file. Repeat the line to add more.
 ```lua
 External = "libs/one"
-External = "libs/two"
+External = { path = "libs/two" }                                -- the same as a plain path
+External = { path = "framework", ignore_prebuild_files = true }
 ```
+With `ignore_prebuild_files = true`, the folder's `prebuild.lua` isn't read and its `CMakeLists.txt` isn't changed. Use this for a project that is generated on its own, such as a framework inside a template. Its `required` packages and its externals are then left to its own `CMakeLists.txt`, which has to exist.
+
 If the folder has no `prebuild.lua`, its own `CMakeLists.txt` is used as it is. A folder that is already included is skipped with a warning.
 
 #### Wildcards

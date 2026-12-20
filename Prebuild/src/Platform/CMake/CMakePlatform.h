@@ -14,7 +14,9 @@ private:
   std::string BuildConfigurations();
   std::string BuildRequired();
   std::string BuildEnableTesting();
+  std::string BuildOptions();
   std::string BuildProjectFiles(const std::string &projName, const std::vector<std::filesystem::path>& files, const std::filesystem::path &relPath, const std::string &config = "");
+  std::string BuildProjectKind(const ProjectConfig &proj);
   std::string BuildProjectKind(const std::string &projName, const KindType &projKind);
   std::string BuildProjectLanguage(const std::string &projName, const LanguageType &projLang, const std::string &projDialect);
   std::string BuildProjectIncludeDirs(const std::string &projName, const std::vector<std::filesystem::path> &projIncludeDirs, const std::string &config = "");
@@ -26,8 +28,6 @@ private:
 
   // Gives a test the include directories of the projects it links
   std::string BuildTestIncludeDirs(const std::string &projName, const std::vector<std::string> &links, const std::string &config = "");
-
-  std::string StartFilterSystem(const FilterConfig &filter);
 
   std::string BuildFilter(const FilterConfig &cfg);
 

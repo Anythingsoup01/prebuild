@@ -18,6 +18,12 @@ Workspace = {
   flags = {
     "-Wall",
   },
+
+  -- Switches that start off, turned on with: cmake -S . -B build -DEXAMPLE_SHARED=ON
+  -- Use them in an option filter, see external-folder/prebuild.lua
+  options = {
+    { name = "EXAMPLE_SHARED", description = "Build example-lib as a shared library" },
+  },
 }
 
 Project = {

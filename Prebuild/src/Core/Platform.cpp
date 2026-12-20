@@ -45,6 +45,17 @@ std::vector<std::string> GetTableVariables(lua_State *L,
   return out;
 }
 
+// Option names end up in CMake's if(), so only letters, digits and _ are allowed
+static bool IsValidOptionName(const std::string &name) {
+  if (name.empty() || isdigit(static_cast<unsigned char>(name[0])))
+    return false;
+  for (char c : name) {
+    if (!isalnum(static_cast<unsigned char>(c)) && c != '_')
+      return false;
+  }
+  return true;
+}
+
 static void WarnUnknownOption(const std::string &where, const std::string &key) {
   Utils::PrintWarning(where + ": Unknown option \"" + key + "\", ignoring it");
 }
@@ -187,19 +198,7 @@ Platform::Platform(const Utils::System &system,
   }
 
   CheckTestLinks(fileConfigs);
-
-  // Only a warning, since an external can be shared between workspaces
-  const std::vector<std::string> &configurations = m_WorkspaceConfig.Configurations;
-  for (auto &file : fileConfigs) {
-    for (auto &project : file.Projects) {
-      for (auto &filter : project.Filters) {
-        if (filter.Type == "configuration" && !configurations.empty() &&
-            std::find(configurations.begin(), configurations.end(), filter.Param) == configurations.end()) {
-          Utils::PrintWarning(project.Name + ": Filter \"" + filter.Param + "\" is not in the configurations of the Workspace, so it's never used");
-        }
-      }
-    }
-  }
+  CheckFilters(fileConfigs);
 
   auto platform = Create(m_WorkspaceConfig, fileConfigs);
 }
@@ -225,6 +224,28 @@ void Platform::CheckTestLinks(const std::vector<ProjectFileConfig> &fileConfigs)
       for (auto &link : links) {
         if (programs.count(link) != 0)
           throw std::runtime_error(project.Name + ": Can't link \"" + link + "\", since it's a program. Move the code to test into a StaticLib, and link that in both");
+      }
+    }
+  }
+}
+
+// Only warnings, since an external can be shared between workspaces
+void Platform::CheckFilters(const std::vector<ProjectFileConfig> &fileConfigs) {
+  const std::vector<std::string> &configurations = m_WorkspaceConfig.Configurations;
+  std::set<std::string> options;
+  for (auto &option : m_WorkspaceConfig.Options)
+    options.insert(option.Name);
+
+  for (auto &file : fileConfigs) {
+    for (auto &project : file.Projects) {
+      for (auto &filter : project.Filters) {
+        if (filter.Type == "configuration" && !configurations.empty() &&
+            std::find(configurations.begin(), configurations.end(), filter.Param) == configurations.end()) {
+          Utils::PrintWarning(project.Name + ": Filter \"" + filter.Param + "\" is not in the configurations of the Workspace, so it's never used");
+        }
+        if (filter.Type == "option" && options.count(filter.Param) == 0) {
+          Utils::PrintWarning(project.Name + ": Option \"" + filter.Param + "\" is not in the options of the Workspace, so it has no description and is off unless set with -D" + filter.Param + "=ON");
+        }
       }
     }
   }
@@ -280,6 +301,8 @@ Platform::WorkspaceConfig Platform::GetWorkspaceVariables(lua_State *L, const st
       cfg.Defines = GetTableVariables(L, "defines");
     } else if (StrEqual(key, "flags")) {
       cfg.CompileFlags = GetTableVariables(L, "flags");
+    } else if (StrEqual(key, "options")) {
+      cfg.Options = GetOptions(L, where);
     } else {
       WarnUnknownOption(where, key);
     }
@@ -287,6 +310,46 @@ Platform::WorkspaceConfig Platform::GetWorkspaceVariables(lua_State *L, const st
   }
 
   return cfg;
+}
+
+// Expects the options list on top of the stack, and leaves it there
+std::vector<Platform::OptionConfig> Platform::GetOptions(lua_State *L, const std::string &workspaceWhere) {
+  if (!lua_istable(L, -1))
+    throw std::runtime_error(std::string("\"options\" must be a list of tables, got ") + luaL_typename(L, -1));
+
+  std::vector<OptionConfig> options;
+  lua_pushnil(L);
+  const int listIndex = lua_gettop(L) - 1;
+
+  while (lua_next(L, listIndex) != 0) {
+    const std::string where = "Option " + std::to_string(options.size() + 1);
+    if (!lua_istable(L, -1))
+      throw std::runtime_error(where + ": each option must be a table, like { name = \"SHARED\" }, got " + luaL_typename(L, -1));
+
+    OptionConfig option;
+    lua_pushnil(L);
+    const int optionIndex = lua_gettop(L) - 1;
+    while (lua_next(L, optionIndex) != 0) {
+      std::string key = GetKey(L);
+      if (StrEqual(key, "name"))
+        option.Name = GetStringVariable(L, "name");
+      else if (StrEqual(key, "description"))
+        option.Description = GetStringVariable(L, "description");
+      else
+        WarnUnknownOption(workspaceWhere + ": " + where, key);
+      lua_pop(L, 1);
+    }
+
+    if (!IsValidOptionName(option.Name))
+      throw std::runtime_error(where + ": \"" + option.Name + "\" is not a valid option name, use only letters, digits and _");
+    for (auto &other : options) {
+      if (other.Name == option.Name)
+        throw std::runtime_error(where + ": \"" + option.Name + "\" is declared twice");
+    }
+    options.push_back(option);
+    lua_pop(L, 1);
+  }
+  return options;
 }
 
 // Expects the Project table on top of the stack, and leaves it there
@@ -345,6 +408,13 @@ Platform::ProjectConfig Platform::GetProjectVariables(lua_State *L, const std::s
     lua_pop(L, 1);
   }
 
+  // Checked here, since the kind can come after the filters in the table
+  const bool isLibrary = cfg.Kind == KindType::STATICLIB || cfg.Kind == KindType::SHAREDLIB;
+  for (size_t i = 0; i < cfg.Filters.size(); i++) {
+    if (cfg.Filters[i].Kind && !isLibrary)
+      throw std::runtime_error("Filter " + std::to_string(i + 1) + ": \"kind\" only works in StaticLib and SharedLib projects, since other projects can't link a program");
+  }
+
   return cfg;
 }
 
@@ -364,6 +434,10 @@ Platform::FilterConfig Platform::ProcessFilter(lua_State *L, const std::string &
       cfg.Type = GetStringVariable(L, "type");
     } else if (StrEqual(key, "param")) {
       cfg.Param = GetStringVariable(L, "param");
+    } else if (StrEqual(key, "kind")) {
+      cfg.Kind = StringToKindType(GetStringVariable(L, "kind"));
+      if (cfg.Kind != KindType::STATICLIB && cfg.Kind != KindType::SHAREDLIB)
+        throw std::runtime_error("\"kind\" in a filter can only be StaticLib or SharedLib");
     } else if (StrEqual(key, "required")) {
       cfg.Required = GetTableVariables(L, "required");
     } else if (StrEqual(key, "files")) {
@@ -393,11 +467,16 @@ Platform::FilterConfig Platform::ProcessFilter(lua_State *L, const std::string &
   } else if (cfg.Type == "configuration") {
     if (cfg.Param.empty())
       throw std::runtime_error("a configuration filter needs a param, like param = \"Debug\"");
-    // CMake looks for packages before the configuration is known
+    // CMake looks for packages and creates targets before the configuration is known
     if (!cfg.Required.empty())
-      throw std::runtime_error("\"required\" only works in system filters, move it to the project");
+      throw std::runtime_error("\"required\" only works in system and option filters, move it to the project");
+    if (cfg.Kind)
+      throw std::runtime_error("\"kind\" only works in system and option filters");
+  } else if (cfg.Type == "option") {
+    if (!IsValidOptionName(cfg.Param))
+      throw std::runtime_error("\"" + cfg.Param + "\" is not a valid option name, use only letters, digits and _");
   } else {
-    throw std::runtime_error("unknown filter type \"" + cfg.Type + "\", expected system or configuration");
+    throw std::runtime_error("unknown filter type \"" + cfg.Type + "\", expected system, configuration or option");
   }
   return cfg;
 }

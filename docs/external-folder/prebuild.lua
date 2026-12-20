@@ -34,9 +34,9 @@ Project = {
     "-Wextra",
   },
 
-  -- Filters add to the values above, but only for one system or configuration.
+  -- Filters add to the values above, but only for one system, configuration or option.
   -- They can have files, includedirs, defines, links and flags.
-  -- System filters can also have required
+  -- System and option filters can also have required and kind
   filters = {
     {
       type = "system",
@@ -57,6 +57,14 @@ Project = {
 
       -- A single value doesn't need a list
       defines = "EXAMPLE_DEBUG",
+    },
+    {
+      type = "option",
+      param = "EXAMPLE_SHARED", -- An option from the Workspace, when it's on
+
+      -- Replaces the kind above, StaticLib or SharedLib only
+      kind = "SharedLib",
+      defines = "EXAMPLE_SHARED",
     },
   },
 }

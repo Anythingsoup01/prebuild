@@ -22,6 +22,12 @@ public:
   };
 
 public:
+  // A switch set with cmake -DNAME=ON, used by option filters
+  struct OptionConfig {
+    std::string Name;
+    std::string Description;
+  };
+
   struct WorkspaceConfig {
     std::filesystem::path WorkingDirectory;
     std::string Name;
@@ -32,6 +38,7 @@ public:
     std::vector<std::string> Configurations;
     std::vector<std::string> Defines;
     std::vector<std::string> CompileFlags;
+    std::vector<OptionConfig> Options;
 
     std::vector<std::string> Externals;
   };
@@ -41,6 +48,8 @@ public:
   struct FilterConfig {
     std::string Type;
     std::string Param;
+    // Replaces the kind of the project, only StaticLib or SharedLib
+    std::optional<KindType> Kind;
     std::vector<std::string> Required;
     std::vector<std::filesystem::path> Files;
     std::vector<std::filesystem::path> IncludedDirectories;
@@ -97,6 +106,7 @@ private:
   WorkspaceConfig GetWorkspaceVariables(lua_State *L, const std::string &where);
   ProjectConfig GetProjectVariables(lua_State *L, const std::string &where);
 
+  std::vector<OptionConfig> GetOptions(lua_State *L, const std::string &where);
   FilterConfig ProcessFilter(lua_State *L, const std::string &where);
 
   LanguageType StringToLanguageType(const std::string &langStr);
@@ -104,6 +114,8 @@ private:
 
   // Throws if a test links a program, which only works with libraries
   void CheckTestLinks(const std::vector<ProjectFileConfig> &fileConfigs);
+  // Warns about filters that are never used or use an undeclared option
+  void CheckFilters(const std::vector<ProjectFileConfig> &fileConfigs);
 
   Scope<Platform> Create(const WorkspaceConfig &workspaceConfig,
                          const std::vector<ProjectFileConfig> &fileConfigs);

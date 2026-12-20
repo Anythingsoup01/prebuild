@@ -9,10 +9,7 @@
 
 namespace Prebuild {
 // Keeps a value with spaces (or other special characters) as one CMake argument
-static std::string Quote(const std::string &value) {
-  if (value.find_first_of(" \t()#") == NPOS)
-    return value;
-
+static std::string QuoteAlways(const std::string &value) {
   std::string out = "\"";
   for (char c : value) {
     if (c == '"' || c == '\\')
@@ -20,6 +17,12 @@ static std::string Quote(const std::string &value) {
     out += c;
   }
   return out + "\"";
+}
+
+static std::string Quote(const std::string &value) {
+  if (value.find_first_of(" \t()#") == NPOS)
+    return value;
+  return QuoteAlways(value);
 }
 
 // Makes a value apply to one configuration only, or to all of them if config is empty.
@@ -101,7 +104,7 @@ void CMakePlatform::Build() {
   if (containsCXX)
     ss << " CXX";
   ss << ")\n";
-  ss << BuildConfigurations() << BuildEnableTesting() << BuildRequired();
+  ss << BuildConfigurations() << BuildEnableTesting() << BuildOptions() << BuildRequired();
   if (!m_WorkspaceConfig.Defines.empty()) {
     ss << "set(GDEFINES\n";
     for (auto &def : m_WorkspaceConfig.Defines)
@@ -170,12 +173,31 @@ std::string CMakePlatform::BuildEnableTesting() {
   return std::string();
 }
 
+// Before BuildRequired, which can use them
+std::string CMakePlatform::BuildOptions() {
+  if (m_WorkspaceConfig.Options.empty())
+    return std::string();
+
+  std::stringstream out;
+  for (auto &option : m_WorkspaceConfig.Options)
+    out << "option(" << option.Name << " " << QuoteAlways(option.Description) << " OFF)\n";
+  out << "\n";
+  return out.str();
+}
+
 static std::string SystemCondition(const std::string &system) {
   if (system == "linux")
     return "UNIX AND NOT APPLE";
   if (system == "windows")
     return "WIN32";
   return "APPLE";
+}
+
+// What goes in the if() of a system or option filter
+static std::string FilterCondition(const Platform::FilterConfig &filter) {
+  if (filter.Type == "option")
+    return filter.Param;
+  return SystemCondition(filter.Param);
 }
 
 // In the root file, so a package is also found by projects in other folders
@@ -209,8 +231,8 @@ std::string CMakePlatform::BuildRequired() {
       if (isTest)
         add(TopLevelCondition, project.Required);
       for (auto &filter : project.Filters) {
-        if (filter.Type == "system")
-          add((isTest ? std::string(TopLevelCondition) + " AND " : "") + SystemCondition(filter.Param), filter.Required);
+        if (filter.Type != "configuration")
+          add((isTest ? std::string(TopLevelCondition) + " AND " : "") + FilterCondition(filter), filter.Required);
       }
     }
   }
@@ -337,6 +359,25 @@ std::string CMakePlatform::BuildProjectFiles(const std::string &projName, const 
   return out.str();
 }
 
+// Filters can replace the kind of a library, the first one that matches is used
+std::string CMakePlatform::BuildProjectKind(const ProjectConfig &proj) {
+  std::stringstream out;
+  bool first = true;
+  for (auto &filter : proj.Filters) {
+    if (!filter.Kind)
+      continue;
+    out << (first ? "if(" : "elseif(") << FilterCondition(filter) << ")\n"
+        << BuildProjectKind(proj.Name, *filter.Kind);
+    first = false;
+  }
+
+  if (first)
+    return BuildProjectKind(proj.Name, proj.Kind);
+
+  out << "else()\n" << BuildProjectKind(proj.Name, proj.Kind) << "endif()\n";
+  return out.str();
+}
+
 std::string CMakePlatform::BuildProjectKind(const std::string &projName, const KindType &projKind) {
   std::stringstream out;
   switch (projKind) {
@@ -444,7 +485,7 @@ std::string CMakePlatform::BuildProject(ProjectConfig &proj, const std::filesyst
   if (isTest)
     out << "if(" << TopLevelCondition << ")\n";
 
-  out << BuildProjectKind(proj.Name, proj.Kind) << "\n";
+  out << BuildProjectKind(proj) << "\n";
   out << BuildProjectLanguage(proj.Name, proj.Language, proj.Dialect);
 
   if (!proj.Files.empty()) {
@@ -491,19 +532,12 @@ std::string CMakePlatform::BuildProject(ProjectConfig &proj, const std::filesyst
   return out.str();
 }
 
-std::string CMakePlatform::StartFilterSystem(const FilterConfig &cfg) {
-  return "if (" + SystemCondition(cfg.Param) + ")\n";
-}
-
 std::string CMakePlatform::BuildFilter(const FilterConfig &cfg) {
   std::stringstream out;
 
-  // System filters wrap everything in an if(), configuration filters mark each value
-  const bool isSystem = StrEqual(cfg.Type, "system");
-  const std::string config = isSystem ? "" : cfg.Param;
-
-  if (isSystem)
-    out << StartFilterSystem(cfg) << "\n";
+  // System and option filters wrap everything in an if(), configuration filters mark each value
+  const bool isConfiguration = StrEqual(cfg.Type, "configuration");
+  const std::string config = isConfiguration ? cfg.Param : "";
 
   if (!cfg.Files.empty()) {
     out << BuildProjectFiles(cfg.ParentProject->Name, cfg.Files, cfg.ParentProject->WorkingDirectory, config) << "\n";
@@ -527,10 +561,10 @@ std::string CMakePlatform::BuildFilter(const FilterConfig &cfg) {
     out << BuildProjectFlags(cfg.ParentProject->Name, cfg.CompileFlags, config) << "\n";
   }
 
-  if (isSystem)
-    out << "endif()\n";
-
-  return out.str();
+  // A filter that only changes the kind has nothing left to write here
+  if (isConfiguration || out.tellp() == 0)
+    return out.str();
+  return "if (" + FilterCondition(cfg) + ")\n\n" + out.str() + "endif()\n";
 }
 
 } // namespace Prebuild

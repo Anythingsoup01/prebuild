@@ -70,6 +70,7 @@ Required in the root file. A `Workspace` inside an external is ignored with a wa
 | `defines` | Defines for every project |
 | `flags` | Compiler flags for every project |
 | `configurations` | Allowed build types, the first is the default. See below |
+| `options` | Switches set with `cmake -DNAME=ON`, used by option filters. See below |
 
 #### Project
 A file can have any number of projects.
@@ -87,7 +88,7 @@ A file can have any number of projects.
 | `links` | Projects or libraries to link |
 | `defines` | Defines, also passed on to projects that link this one |
 | `flags` | Compiler flags, one per entry |
-| `filters` | Values for one system or configuration, see below |
+| `filters` | Values for one system, configuration or option, see below |
 
 `kind` and `language` have to be written exactly as above, anything else is an error. Options that Prebuild doesn't know give a warning and are ignored.
 
@@ -98,6 +99,16 @@ configurations = { "Debug", "Release", "RelWithDebInfo" }
 Without `-DCMAKE_BUILD_TYPE`, the first one is used. Any other build type is an error. If you leave `configurations` out, CMake decides.
 
 CMake comes with `Debug`, `Release`, `RelWithDebInfo` (release with debug info) and `MinSizeRel`. You can add your own names too, but those start without any compiler flags, so add them with a `configuration` filter.
+
+#### Options
+```lua
+options = {
+  { name = "MYLIB_SHARED", description = "Build mylib as a shared library" },
+},
+```
+Options start off. Turn one on with `cmake -S . -B build -DMYLIB_SHARED=ON`, then use it in an `option` filter. CMake remembers the value in the build folder, so it stays on until you pass `-DMYLIB_SHARED=OFF` or delete the folder.
+
+Options are shared with every project that includes yours, so give them a prefix like `MYLIB_` rather than a plain `SHARED`. An option filter with a name that isn't declared here gives a warning, but still works with `-D`.
 
 #### Required packages
 ```lua
@@ -167,16 +178,25 @@ filters = {
     param = "Debug",
     defines = { "APP_DEBUG" },
   },
+  {
+    type = "option",
+    param = "MYLIB_SHARED",
+    kind = "SharedLib",
+    defines = { "MYLIB_SHARED" },
+  },
 }
 ```
 | `type` | `param` |
 |---|---|
 | `system` | `linux`, `windows` or `macos` |
 | `configuration` | Any configuration, such as `Debug` or `Release` |
+| `option` | An option from the Workspace, used when it's on |
 
-Filters can have `files`, `includedirs`, `defines`, `links`, `flags` and `required`. These are added to the values of the project.
+Filters can have `files`, `includedirs`, `defines`, `links`, `flags`, `required` and `kind`. These are added to the values of the project, except `kind`, which replaces it.
 
-`required` only works in `system` filters, since CMake looks for packages before the configuration is known.
+`required` and `kind` only work in `system` and `option` filters, since CMake looks for packages and creates projects before the configuration is known.
+
+`kind` switches a `StaticLib` or `SharedLib` project between those two. Other kinds aren't allowed, since a program can't be linked. If more than one filter with a `kind` matches, the first one is used.
 
 CMake's Xcode generator doesn't support `files` in a `configuration` filter.
 

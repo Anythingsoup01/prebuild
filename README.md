@@ -106,7 +106,7 @@ options = {
   { name = "MYLIB_SHARED", description = "Build mylib as a shared library" },
 },
 ```
-Options start off. Turn one on with `cmake -S . -B build -DMYLIB_SHARED=ON`, then use it in an `option` filter. CMake remembers the value in the build folder, so it stays on until you pass `-DMYLIB_SHARED=OFF` or delete the folder.
+Names can only use letters, digits and `_`. Options start off. Turn one on with `cmake -S . -B build -DMYLIB_SHARED=ON`, then use it in an `option` filter. CMake remembers the value in the build folder, so it stays on until you pass `-DMYLIB_SHARED=OFF` or delete the folder.
 
 Options are shared with every project that includes yours, so give them a prefix like `MYLIB_` rather than a plain `SHARED`. An option filter with a name that isn't declared here gives a warning, but still works with `-D`.
 
@@ -151,7 +151,7 @@ Adds another folder, relative to the current file. Repeat the line to add more.
 External = "libs/one"
 External = "libs/two"
 ```
-If the folder has no `prebuild.lua`, its own `CMakeLists.txt` is used as it is.
+If the folder has no `prebuild.lua`, its own `CMakeLists.txt` is used as it is. A folder that is already included is skipped with a warning.
 
 #### Wildcards
 | Pattern | Matches |
@@ -160,7 +160,7 @@ If the folder has no `prebuild.lua`, its own `CMakeLists.txt` is used as it is.
 | `src/**.cpp` | `.cpp` files in `src` and every folder below it |
 | `src/test_*.cpp` | `.cpp` files in `src` starting with `test_` |
 
-Files are searched when you run Prebuild, so run it again after adding or removing files.
+Files are searched when you run Prebuild, so run it again after adding or removing files. A pattern that matches nothing gives a warning, and a folder that doesn't exist is an error.
 
 #### Paths
 Paths are relative to the `prebuild.lua` they are in. In `files`, `includedirs` and `pch`, start a path with `${WORKSPACEDIR}` to make it relative to the root file instead.

@@ -8,6 +8,39 @@
 #include <stdexcept>
 
 namespace Prebuild {
+// Which option in the prebuild.lua has the flags for a language
+enum class FlagType {
+  COMPILER,  // flags
+  ASSEMBLER, // asmflags
+};
+
+struct SourceLanguage {
+  std::string Name; // What CMake calls it
+  std::vector<std::string> Extensions;
+  FlagType Flags;
+};
+
+// Every language Prebuild can enable, in the order CMake enables them. To support
+// another one, add a line here. Files with a listed extension enable their language
+static const std::vector<SourceLanguage> SourceLanguages = {
+    // No extensions, these are enabled by the language of a project
+    {"C", {}, FlagType::COMPILER},
+    {"CXX", {}, FlagType::COMPILER},
+    // Has to come after C and CXX, since it uses their compiler
+    {"ASM", {".s", ".S"}, FlagType::ASSEMBLER},
+    {"ASM_NASM", {".asm", ".nasm"}, FlagType::ASSEMBLER},
+};
+
+// Returns nullptr for files that are left up to CMake, such as .cpp
+static const SourceLanguage *FindLanguage(const std::filesystem::path &file) {
+  const std::string extension = file.extension().string();
+  for (auto &language : SourceLanguages) {
+    if (std::find(language.Extensions.begin(), language.Extensions.end(), extension) != language.Extensions.end())
+      return &language;
+  }
+  return nullptr;
+}
+
 // Keeps a value with spaces (or other special characters) as one CMake argument
 static std::string QuoteAlways(const std::string &value) {
   std::string out = "\"";
@@ -25,13 +58,8 @@ static std::string Quote(const std::string &value) {
   return QuoteAlways(value);
 }
 
-// Makes a value apply to one configuration only, or to all of them if config is empty.
-// CMake picks the configuration while building, so this also works for Visual
-// Studio and Xcode, where CMAKE_BUILD_TYPE isn't set
-static std::string ForConfig(std::string value, const std::string &config) {
-  if (config.empty())
-    return value;
-
+// Makes a value apply only if a CMake generator expression is true
+static std::string OnlyIf(const std::string &expression, std::string value) {
   // A plain '>' would end the expression early
   if (value.find("$<") == NPOS) {
     for (size_t i = value.find('>'); i != NPOS; i = value.find('>', i)) {
@@ -39,7 +67,27 @@ static std::string ForConfig(std::string value, const std::string &config) {
       i += strlen("$<ANGLE-R>");
     }
   }
-  return "$<$<CONFIG:" + config + ">:" + value + ">";
+  return "$<" + expression + ":" + value + ">";
+}
+
+// Makes a value apply to one configuration only, or to all of them if config is empty.
+// CMake picks the configuration while building, so this also works for Visual
+// Studio and Xcode, where CMAKE_BUILD_TYPE isn't set
+static std::string ForConfig(const std::string &value, const std::string &config) {
+  if (config.empty())
+    return value;
+  return OnlyIf("$<CONFIG:" + config + ">", value);
+}
+
+// Assemblers don't understand compiler flags, so each flag is only given to
+// the languages it's meant for
+static std::string ForLanguages(const std::string &flag, FlagType type) {
+  std::string names;
+  for (auto &language : SourceLanguages) {
+    if (language.Flags == type)
+      names += (names.empty() ? "" : ",") + language.Name;
+  }
+  return OnlyIf("$<COMPILE_LANGUAGE:" + names + ">", flag);
 }
 
 CMakePlatform::CMakePlatform(const WorkspaceConfig &workspaceConfig,
@@ -47,13 +95,18 @@ CMakePlatform::CMakePlatform(const WorkspaceConfig &workspaceConfig,
     : m_WorkspaceConfig(workspaceConfig), m_FileConfigs(fileConfigs) {
   Build();
 }
+
+// The language that has to be enabled for a project, and that can link it.
+// ASM projects use C, since CMake can't link with an assembler. The assemblers
+// themselves are enabled by the files
+static std::string LanguageName(Platform::LanguageType language) {
+  return language == Platform::LanguageType::CXX ? "CXX" : "C";
+}
+
 // BUILDING CMAKELISTS
 // -----------------------------------------------------------------------
 
 void CMakePlatform::Build() {
-  bool containsC = false;
-  bool containsCXX = false;
-
   // Instead of using stringstream to hold the entire file buffer, we will
   // break it into each "chunk" so it can be appended correctly
   std::vector<std::string> rootFileBlocks = {};
@@ -67,8 +120,7 @@ void CMakePlatform::Build() {
     // Looping over each project in the File Config
     for (auto &proj : cfg.Projects) {
       // These are a global so the entire project can compile dependencies of different languages and link them
-      if (proj.Language == LanguageType::C) containsC = true;
-      if (proj.Language == LanguageType::CXX) containsCXX = true;
+      m_Languages[""].insert(LanguageName(proj.Language));
       std::string block = BuildProject(proj, cfg.Directory);
 
       if (cfg.Directory.string() == m_WorkspaceConfig.WorkingDirectory.string()) {
@@ -99,22 +151,24 @@ void CMakePlatform::Build() {
   ss << "cmake_minimum_required(VERSION " << m_WorkspaceConfig.CMakeVersion << ")\n"
      << "set(CMAKE_EXPORT_COMPILE_COMMANDS ON)\n"
      << "project(" << m_WorkspaceConfig.Name << " LANGUAGES";
-  if (containsC)
-    ss << " C";
-  if (containsCXX)
-    ss << " CXX";
+  for (auto &language : SourceLanguages) {
+    if (m_Languages[""].count(language.Name) != 0)
+      ss << " " << language.Name;
+  }
   ss << ")\n";
-  ss << BuildConfigurations() << BuildEnableTesting() << BuildOptions() << BuildRequired();
+  ss << BuildConfigurations() << BuildEnableTesting() << BuildOptions() << BuildEnableLanguages() << BuildRequired();
   if (!m_WorkspaceConfig.Defines.empty()) {
     ss << "set(GDEFINES\n";
     for (auto &def : m_WorkspaceConfig.Defines)
       ss << "    " << Quote(def) << std::endl;
     ss << ")\n\n";
   }
-  if (!m_WorkspaceConfig.CompileFlags.empty()) {
+  if (!m_WorkspaceConfig.CompileFlags.empty() || !m_WorkspaceConfig.AssemblerFlags.empty()) {
     ss << "add_compile_options(\n";
     for (auto &flag : m_WorkspaceConfig.CompileFlags)
-      ss << "    " << Quote(flag) << "\n";
+      ss << "    " << Quote(ForLanguages(flag, FlagType::COMPILER)) << "\n";
+    for (auto &flag : m_WorkspaceConfig.AssemblerFlags)
+      ss << "    " << Quote(ForLanguages(flag, FlagType::ASSEMBLER)) << "\n";
     ss << ")\n\n";
   }
 
@@ -200,6 +254,34 @@ static std::string FilterCondition(const Platform::FilterConfig &filter) {
   return SystemCondition(filter.Param);
 }
 
+// What goes in the if() around everything a project or filter needs from the root
+// file, empty if it's always needed. Leave out the filter for the project itself
+static std::string RootCondition(const Platform::ProjectConfig &project, const Platform::FilterConfig *filter = nullptr) {
+  std::string condition = project.Kind == Platform::KindType::TEST ? TopLevelCondition : "";
+  // The configuration isn't known yet when CMake reads the root file
+  if (filter && filter->Type != "configuration")
+    condition += (condition.empty() ? "" : " AND ") + FilterCondition(*filter);
+  return condition;
+}
+
+// Languages that are only needed for one system, option or for tests. The others
+// are in project(). After BuildOptions, since the conditions can use them
+std::string CMakePlatform::BuildEnableLanguages() {
+  std::stringstream out;
+  for (auto &[condition, names] : m_Languages) {
+    std::stringstream block;
+    for (auto &language : SourceLanguages) {
+      if (names.count(language.Name) != 0 && m_Languages[""].count(language.Name) == 0)
+        block << "enable_language(" << language.Name << ")\n";
+    }
+    if (block.tellp() > 0)
+      out << "if(" << condition << ")\n" << block.str() << "endif()\n";
+  }
+  if (out.tellp() > 0)
+    out << "\n";
+  return out.str();
+}
+
 // In the root file, so a package is also found by projects in other folders
 // that link to the one that needs it
 std::string CMakePlatform::BuildRequired() {
@@ -227,12 +309,11 @@ std::string CMakePlatform::BuildRequired() {
   };
   for (auto &file : m_FileConfigs) {
     for (auto &project : file.Projects) {
-      const bool isTest = project.Kind == KindType::TEST;
-      if (isTest)
-        add(TopLevelCondition, project.Required);
+      if (project.Kind == KindType::TEST)
+        add(RootCondition(project), project.Required);
       for (auto &filter : project.Filters) {
         if (filter.Type != "configuration")
-          add((isTest ? std::string(TopLevelCondition) + " AND " : "") + FilterCondition(filter), filter.Required);
+          add(RootCondition(project, &filter), filter.Required);
       }
     }
   }
@@ -333,13 +414,22 @@ static std::vector<std::string> FindFiles(const std::filesystem::path &file, con
   return out;
 }
 
-std::string CMakePlatform::BuildProjectFiles(const std::string &projName, const std::vector<std::filesystem::path>& files, const std::filesystem::path &relPath, const std::string &config) {
+std::string CMakePlatform::BuildProjectFiles(const std::string &projName, const std::vector<std::filesystem::path>& files, const std::filesystem::path &relPath, const std::string &condition, const std::string &config) {
   std::stringstream out;
+  std::map<std::string, std::vector<std::string>> languageFiles;
+
+  auto addFile = [&](const std::string &path) {
+    out << Quote(ForConfig(path, config)) << "\n";
+    if (const SourceLanguage *language = FindLanguage(path)) {
+      m_Languages[condition].insert(language->Name);
+      languageFiles[language->Name].push_back(path);
+    }
+  };
 
   out << "target_sources(" << projName << " PRIVATE\n";
   for (auto &file : files) {
     if (file.string().find('*') == NPOS) {
-      out << Quote(ForConfig(ExpandKeyword(file).generic_string(), config)) << "\n";
+      addFile(ExpandKeyword(file).generic_string());
       continue;
     }
 
@@ -348,7 +438,7 @@ std::string CMakePlatform::BuildProjectFiles(const std::string &projName, const 
       if (found.empty())
         Utils::PrintWarning(projName + ": No files match \"" + file.generic_string() + "\"");
       for (auto &path : found)
-        out << Quote(ForConfig(path, config)) << "\n";
+        addFile(path);
     } catch (const std::filesystem::filesystem_error &e) {
       throw std::runtime_error(projName + ": Could not search \"" + file.generic_string() + "\": " + e.what());
     }
@@ -356,7 +446,30 @@ std::string CMakePlatform::BuildProjectFiles(const std::string &projName, const 
 
   out << ")\n";
 
+  // Languages can share an extension, like .asm. Without this, the one CMake
+  // enabled last would get the file
+  for (auto &[language, paths] : languageFiles) {
+    out << "set_source_files_properties(\n";
+    for (auto &path : paths)
+      out << Quote(path) << "\n";
+    out << "PROPERTIES LANGUAGE " << language << ")\n";
+  }
+
   return out.str();
+}
+
+// Goes by the extensions in the prebuild.lua, which wildcards like "src/*.asm" also have
+static bool OnlyHasAssembly(const Platform::ProjectConfig &proj) {
+  std::vector<std::filesystem::path> files = proj.Files;
+  for (auto &filter : proj.Filters)
+    files.insert(files.end(), filter.Files.begin(), filter.Files.end());
+
+  for (auto &file : files) {
+    const SourceLanguage *language = FindLanguage(file);
+    if (!language || language->Flags != FlagType::ASSEMBLER)
+      return false;
+  }
+  return !files.empty();
 }
 
 // Filters can replace the kind of a library, the first one that matches is used
@@ -399,6 +512,10 @@ std::string CMakePlatform::BuildProjectKind(const std::string &projName, const K
 }
 
 std::string CMakePlatform::BuildProjectLanguage(const std::string &projName, const LanguageType &projLang, const std::string &projDialect) {
+  // Assembly has no standard to set
+  if (projLang == LanguageType::ASM)
+    return std::string();
+
   std::stringstream out;
 
   out << "set_property(TARGET " << projName << " ";
@@ -411,6 +528,8 @@ std::string CMakePlatform::BuildProjectLanguage(const std::string &projName, con
       out << "PROPERTY CXX_STANDARD " << projDialect;
       break;
     }
+    case LanguageType::ASM:
+      break;
   }
   out << ")\n";
   return out.str();
@@ -459,11 +578,13 @@ std::string CMakePlatform::BuildTestIncludeDirs(const std::string &projName, con
   return out.str();
 }
 
-std::string CMakePlatform::BuildProjectFlags(const std::string &projName, const std::vector<std::string> projFlags, const std::string &config) {
+std::string CMakePlatform::BuildProjectFlags(const std::string &projName, const std::vector<std::string> &projFlags, const std::vector<std::string> &projAsmFlags, const std::string &config) {
   std::stringstream out;
   out << "target_compile_options(" << projName << " PRIVATE\n";
   for (auto &flag : projFlags)
-    out << Quote(ForConfig(flag, config)) << "\n";
+    out << Quote(ForLanguages(ForConfig(flag, config), FlagType::COMPILER)) << "\n";
+  for (auto &flag : projAsmFlags)
+    out << Quote(ForLanguages(ForConfig(flag, config), FlagType::ASSEMBLER)) << "\n";
   out << ")\n";
   return out.str();
 }
@@ -487,9 +608,12 @@ std::string CMakePlatform::BuildProject(ProjectConfig &proj, const std::filesyst
 
   out << BuildProjectKind(proj) << "\n";
   out << BuildProjectLanguage(proj.Name, proj.Language, proj.Dialect);
+  // CMake can't link with an assembler, so use the compiler of the project's language
+  if (proj.Language == LanguageType::ASM || OnlyHasAssembly(proj))
+    out << "set_property(TARGET " << proj.Name << " PROPERTY LINKER_LANGUAGE " << LanguageName(proj.Language) << ")\n";
 
   if (!proj.Files.empty()) {
-    out << BuildProjectFiles(proj.Name, proj.Files, relPath) << "\n";
+    out << BuildProjectFiles(proj.Name, proj.Files, relPath, RootCondition(proj)) << "\n";
   }
  
   if (!proj.PrecompiledHeader.empty()) {
@@ -506,8 +630,8 @@ std::string CMakePlatform::BuildProject(ProjectConfig &proj, const std::filesyst
     if (isTest)
       out << BuildTestIncludeDirs(proj.Name, proj.Links) << "\n";
   }
-  if (!proj.CompileFlags.empty()) {
-    out << BuildProjectFlags(proj.Name, proj.CompileFlags) << "\n";
+  if (!proj.CompileFlags.empty() || !proj.AssemblerFlags.empty()) {
+    out << BuildProjectFlags(proj.Name, proj.CompileFlags, proj.AssemblerFlags) << "\n";
   }
 
   if (!proj.Defines.empty()) {
@@ -540,7 +664,7 @@ std::string CMakePlatform::BuildFilter(const FilterConfig &cfg) {
   const std::string config = isConfiguration ? cfg.Param : "";
 
   if (!cfg.Files.empty()) {
-    out << BuildProjectFiles(cfg.ParentProject->Name, cfg.Files, cfg.ParentProject->WorkingDirectory, config) << "\n";
+    out << BuildProjectFiles(cfg.ParentProject->Name, cfg.Files, cfg.ParentProject->WorkingDirectory, RootCondition(*cfg.ParentProject, &cfg), config) << "\n";
   }
 
   if (!cfg.IncludedDirectories.empty()) {
@@ -557,8 +681,8 @@ std::string CMakePlatform::BuildFilter(const FilterConfig &cfg) {
       out << BuildTestIncludeDirs(cfg.ParentProject->Name, cfg.Links, config) << "\n";
   }
 
-  if (!cfg.CompileFlags.empty()) {
-    out << BuildProjectFlags(cfg.ParentProject->Name, cfg.CompileFlags, config) << "\n";
+  if (!cfg.CompileFlags.empty() || !cfg.AssemblerFlags.empty()) {
+    out << BuildProjectFlags(cfg.ParentProject->Name, cfg.CompileFlags, cfg.AssemblerFlags, config) << "\n";
   }
 
   // A filter that only changes the kind has nothing left to write here

@@ -68,7 +68,8 @@ Required in the root file. A `Workspace` inside an external is ignored with a wa
 | `name` | Name of the workspace |
 | `cmakeversion` | Oldest CMake version allowed, in quotes. Defaults to `"3.20"` |
 | `defines` | Defines for every project |
-| `flags` | Compiler flags for every project |
+| `flags` | C and C++ compiler flags for every project |
+| `asmflags` | Assembler flags for every project |
 | `configurations` | Allowed build types, the first is the default. See below |
 | `options` | Switches set with `cmake -DNAME=ON`, used by option filters. See below |
 
@@ -79,18 +80,38 @@ A file can have any number of projects.
 |---|---|
 | `name` | Name of the project, used by other projects to link to it |
 | `kind` | `ConsoleApp` (default), `StaticLib`, `SharedLib` or `Test` |
-| `language` | `C++` (default) or `C` |
-| `dialect` | The C or C++ standard, such as `"20"` |
+| `language` | `C++` (default), `C` or `ASM` |
+| `dialect` | The C or C++ standard, such as `"20"`. Not used for `ASM` |
 | `pch` | Precompiled header |
 | `files` | Source files, can use wildcards |
 | `includedirs` | Include directories |
 | `required` | Packages that have to be installed. See below |
 | `links` | Projects or libraries to link |
 | `defines` | Defines, also passed on to projects that link this one |
-| `flags` | Compiler flags, one per entry |
+| `flags` | C and C++ compiler flags, one per entry |
+| `asmflags` | Assembler flags, one per entry. See below |
 | `filters` | Values for one system, configuration or option, see below |
 
 `kind` and `language` have to be written exactly as above, anything else is an error. Options that Prebuild doesn't know give a warning and are ignored.
+
+#### Assembly
+Add assembly files to `files`, next to the C or C++ ones. The extension decides which assembler is used:
+
+| Extension | Assembler |
+|---|---|
+| `.s`, `.S` | The one that comes with the C or C++ compiler (GCC or Clang) |
+| `.asm`, `.nasm` | [NASM](https://www.nasm.us), which has to be installed |
+
+```lua
+files = { "src/*.cpp", "src/*.asm" },
+flags = { "-Wall" },   -- only for C and C++
+asmflags = { "-g" },   -- only for assembly
+```
+Flags like `-m32` that both need have to be in both lists. `defines` are given to both.
+
+An assembler is only looked for if it's used. Put files for one system in a `system` filter, so the others don't need its assembler.
+
+For a project with only assembly files, use `language = "ASM"`. It still needs a C compiler, which links it, so a program starts at `main`. If it links a C++ library, use `language = "C++"` instead. Projects that mix assembly with C or C++ also keep `C` or `C++`.
 
 #### Configurations
 ```lua
@@ -195,7 +216,7 @@ filters = {
 | `configuration` | Any configuration, such as `Debug` or `Release` |
 | `option` | An option from the Workspace, used when it's on |
 
-Filters can have `files`, `includedirs`, `defines`, `links`, `flags`, `required` and `kind`. These are added to the values of the project, except `kind`, which replaces it.
+Filters can have `files`, `includedirs`, `defines`, `links`, `flags`, `asmflags`, `required` and `kind`. These are added to the values of the project, except `kind`, which replaces it.
 
 `required` and `kind` only work in `system` and `option` filters, since CMake looks for packages and creates projects before the configuration is known.
 

@@ -19,6 +19,7 @@ public:
   enum class LanguageType {
     C,
     CXX,
+    ASM,
   };
 
 public:
@@ -38,6 +39,7 @@ public:
     std::vector<std::string> Configurations;
     std::vector<std::string> Defines;
     std::vector<std::string> CompileFlags;
+    std::vector<std::string> AssemblerFlags;
     std::vector<OptionConfig> Options;
 
     std::vector<std::string> Externals;
@@ -56,6 +58,7 @@ public:
     std::vector<std::string> Defines;
     std::vector<std::string> Links;
     std::vector<std::string> CompileFlags;
+    std::vector<std::string> AssemblerFlags;
     ProjectConfig *ParentProject;
   };
 
@@ -77,6 +80,7 @@ public:
     std::vector<std::string> Defines;
     std::vector<std::string> Links;
     std::vector<std::string> CompileFlags;
+    std::vector<std::string> AssemblerFlags;
 
     std::vector<FilterConfig> Filters;
   };

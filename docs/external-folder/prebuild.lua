@@ -34,8 +34,11 @@ Project = {
     "-Wextra",
   },
 
+  -- The same for assembly files, which don't get the flags above
+  -- asmflags = { "-g" },
+
   -- Filters add to the values above, but only for one system, configuration or option.
-  -- They can have files, includedirs, defines, links and flags.
+  -- They can have files, includedirs, defines, links, flags and asmflags.
   -- System and option filters can also have required and kind
   filters = {
     {

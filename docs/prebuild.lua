@@ -30,7 +30,7 @@ Project = {
   name = "example-app",
   -- These two have to be written exactly like this, capitals included
   kind = "ConsoleApp", -- ConsoleApp, StaticLib, SharedLib or Test
-  language = "C++",    -- C++ or C
+  language = "C++",    -- C++, C or ASM
   dialect = "17",      -- The C or C++ standard, depending on the language
 
   -- Precompiled header
@@ -40,6 +40,8 @@ Project = {
     "src/main.cpp",      -- One file
     "src/core/*.cpp",    -- Every .cpp directly in src/core
     "src/tools/**.cpp",  -- Every .cpp in src/tools and all folders below it
+    -- Assembly works too: .s and .S use the compiler, .asm and .nasm use NASM
+    -- "src/fast/*.asm",
   },
 
   includedirs = {

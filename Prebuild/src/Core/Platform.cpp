@@ -340,6 +340,8 @@ Platform::WorkspaceConfig Platform::GetWorkspaceVariables(lua_State *L, const st
       cfg.Defines = GetTableVariables(L, "defines");
     } else if (StrEqual(key, "flags")) {
       cfg.CompileFlags = GetTableVariables(L, "flags");
+    } else if (StrEqual(key, "asmflags")) {
+      cfg.AssemblerFlags = GetTableVariables(L, "asmflags");
     } else if (StrEqual(key, "options")) {
       cfg.Options = GetOptions(L, where);
     } else {
@@ -427,6 +429,8 @@ Platform::ProjectConfig Platform::GetProjectVariables(lua_State *L, const std::s
       cfg.Defines = GetTableVariables(L, "defines");
     } else if (StrEqual(key, "flags")) {
       cfg.CompileFlags = GetTableVariables(L, "flags");
+    } else if (StrEqual(key, "asmflags")) {
+      cfg.AssemblerFlags = GetTableVariables(L, "asmflags");
     }
 
     else if (StrEqual(key, "filters")) {
@@ -446,6 +450,9 @@ Platform::ProjectConfig Platform::GetProjectVariables(lua_State *L, const std::s
 
     lua_pop(L, 1);
   }
+
+  if (cfg.Language == LanguageType::ASM && !cfg.Dialect.empty())
+    Utils::PrintWarning(where + ": \"dialect\" does nothing in an ASM project, ignoring it");
 
   // Checked here, since the kind can come after the filters in the table
   const bool isLibrary = cfg.Kind == KindType::STATICLIB || cfg.Kind == KindType::SHAREDLIB;
@@ -491,6 +498,8 @@ Platform::FilterConfig Platform::ProcessFilter(lua_State *L, const std::string &
       cfg.Defines = GetTableVariables(L, "defines");
     } else if (StrEqual(key, "flags")) {
       cfg.CompileFlags = GetTableVariables(L, "flags");
+    } else if (StrEqual(key, "asmflags")) {
+      cfg.AssemblerFlags = GetTableVariables(L, "asmflags");
     } else if (StrEqual(key, "links")) {
       cfg.Links = GetTableVariables(L, "links");
     } else {
@@ -526,7 +535,9 @@ Platform::StringToLanguageType(const std::string &langStr) {
     return LanguageType::C;
   if (langStr == "C++")
     return LanguageType::CXX;
-  throw std::runtime_error("unknown language \"" + langStr + "\", expected C or C++");
+  if (langStr == "ASM")
+    return LanguageType::ASM;
+  throw std::runtime_error("unknown language \"" + langStr + "\", expected C, C++ or ASM");
 }
 
 Platform::KindType Platform::StringToKindType(const std::string &kindStr) {
